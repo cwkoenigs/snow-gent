@@ -1,0 +1,173 @@
+/* ---------------------------------------------------------------------------
+   01 — Operational state: runs, traces, episodes, alerts, suppressions.
+
+   RENDERED FROM deployment.yml.
+
+   An "episode" is one triage decision about one error fingerprint. Episodes are
+   the unit the agent learns from: a human marks an episode USEFUL or NOISE, and
+   the reflection pass turns accumulated verdicts into lessons (see 02).
+--------------------------------------------------------------------------- */
+
+USE ROLE <% agent.role %>;
+USE WAREHOUSE <% agent.warehouse %>;
+USE SCHEMA <% agent.fqn %>;
+
+/* One row per monitoring cycle. */
+CREATE TABLE IF NOT EXISTS AGENT_RUNS (
+    RUN_ID              STRING        NOT NULL,
+    STARTED_AT          TIMESTAMP_NTZ NOT NULL DEFAULT SYSDATE(),
+    FINISHED_AT         TIMESTAMP_NTZ,
+    STATUS              STRING,          -- RUNNING | OK | FAILED
+    WINDOW_START        TIMESTAMP_NTZ,
+    WINDOW_END          TIMESTAMP_NTZ,
+    GROUPS_CONSIDERED   NUMBER,
+    ALERTS_SENT         NUMBER,
+    ITERATIONS          NUMBER,
+    MODEL               STRING,
+    ERROR               STRING,
+    CONSTRAINT PK_AGENT_RUNS PRIMARY KEY (RUN_ID)
+);
+
+/* Full agent trace. This is the audit surface: every prompt, tool call, and
+   tool result is recorded so a decision can be reconstructed after the fact. */
+CREATE TABLE IF NOT EXISTS AGENT_TRACE (
+    RUN_ID      STRING        NOT NULL,
+    STEP        NUMBER        NOT NULL,
+    KIND        STRING        NOT NULL,   -- SYSTEM | BRIEF | THOUGHT | TOOL_CALL | TOOL_RESULT | FINAL | ERROR
+    TOOL_NAME   STRING,
+    PAYLOAD     VARIANT,
+    LATENCY_MS  NUMBER,
+    CREATED_AT  TIMESTAMP_NTZ NOT NULL DEFAULT SYSDATE()
+);
+
+/* One triage decision about one fingerprint. */
+CREATE TABLE IF NOT EXISTS EPISODES (
+    EPISODE_ID    STRING        NOT NULL,
+    RUN_ID        STRING        NOT NULL,
+    FINGERPRINT   STRING        NOT NULL,
+    SOURCE        STRING,                  -- event_table | query_history | task_history
+    SEVERITY      STRING,                  -- CRITICAL | HIGH | MEDIUM | LOW | NOISE
+    TITLE         STRING,
+    SUMMARY       STRING,
+    LIKELY_CAUSE  STRING,
+    ACTION        STRING,                  -- ALERTED | SUPPRESSED | WATCHED
+    CONFIDENCE    FLOAT,
+    OCCURRENCES   NUMBER,
+    LESSONS_USED  ARRAY,                   -- lesson_ids that shaped this call
+    EVIDENCE      VARIANT,                 -- sample records, counts, related queries
+    CREATED_AT    TIMESTAMP_NTZ NOT NULL DEFAULT SYSDATE(),
+    CONSTRAINT PK_EPISODES PRIMARY KEY (EPISODE_ID)
+);
+
+/* Human verdicts. This is the only human input the learning loop needs. */
+CREATE TABLE IF NOT EXISTS FEEDBACK (
+    FEEDBACK_ID   STRING        NOT NULL,
+    EPISODE_ID    STRING        NOT NULL,
+    VERDICT       STRING        NOT NULL,  -- USEFUL | NOISE | MISSED | WRONG_SEVERITY
+    NOTE          STRING,
+    SUBMITTED_BY  STRING        DEFAULT CURRENT_USER(),
+    CREATED_AT    TIMESTAMP_NTZ NOT NULL DEFAULT SYSDATE(),
+    PROCESSED_AT  TIMESTAMP_NTZ,           -- set by the reflection pass
+    CONSTRAINT PK_FEEDBACK PRIMARY KEY (FEEDBACK_ID)
+);
+
+/* Every notification actually sent. */
+CREATE TABLE IF NOT EXISTS ALERTS (
+    ALERT_ID     STRING        NOT NULL,
+    RUN_ID       STRING,
+    EPISODE_ID   STRING,
+    FINGERPRINT  STRING,
+    SEVERITY     STRING,
+    SUBJECT      STRING,
+    BODY         STRING,
+    RECIPIENTS   STRING,
+    STATUS       STRING,                   -- SENT | DRY_RUN | FAILED
+    ERROR        STRING,
+    SENT_AT      TIMESTAMP_NTZ NOT NULL DEFAULT SYSDATE(),
+    CONSTRAINT PK_ALERTS PRIMARY KEY (ALERT_ID)
+);
+
+/* Hard suppressions. Written by the agent when a lesson says "known noise",
+   and by humans directly. Checked before any alert is composed — and before
+   the model is called at all. */
+CREATE TABLE IF NOT EXISTS SUPPRESSIONS (
+    FINGERPRINT  STRING        NOT NULL,
+    REASON       STRING,
+    SUPPRESS_UNTIL TIMESTAMP_NTZ,          -- NULL = indefinite
+    CREATED_BY   STRING        DEFAULT CURRENT_USER(),
+    CREATED_AT   TIMESTAMP_NTZ NOT NULL DEFAULT SYSDATE(),
+    CONSTRAINT PK_SUPPRESSIONS PRIMARY KEY (FINGERPRINT)
+);
+
+/* One-call feedback for reviewers. This is the entire human interface to the
+   learning loop, and it is deliberately a single statement — a review workflow
+   that takes more than one line does not get used, and unused feedback means
+   the agent never improves. The link in every alert email points here. */
+CREATE OR REPLACE PROCEDURE SUBMIT_FEEDBACK(
+    EPISODE_ID STRING,
+    VERDICT    STRING,
+    NOTE       STRING DEFAULT ''
+)
+RETURNS STRING
+LANGUAGE SQL
+AS
+$$
+DECLARE
+    feedback_id STRING;
+    exists_cnt  NUMBER;
+BEGIN
+    IF (UPPER(:VERDICT) NOT IN ('USEFUL', 'NOISE', 'MISSED', 'WRONG_SEVERITY')) THEN
+        RETURN 'ERROR: verdict must be USEFUL, NOISE, MISSED, or WRONG_SEVERITY';
+    END IF;
+
+    SELECT COUNT(*) INTO :exists_cnt FROM EPISODES WHERE EPISODE_ID = :EPISODE_ID;
+    IF (:exists_cnt = 0) THEN
+        RETURN 'ERROR: no episode ' || :EPISODE_ID;
+    END IF;
+
+    feedback_id := 'F-' || REPLACE(UUID_STRING(), '-', '');
+
+    INSERT INTO FEEDBACK (FEEDBACK_ID, EPISODE_ID, VERDICT, NOTE, SUBMITTED_BY)
+    VALUES (:feedback_id, :EPISODE_ID, UPPER(:VERDICT), :NOTE, CURRENT_USER());
+
+    RETURN 'Recorded ' || :feedback_id
+        || '. It will be folded into the agent''s lessons on the next reflection pass.';
+END;
+$$;
+
+/* Convenience view for reviewers: what did the agent decide, and was it right? */
+CREATE OR REPLACE VIEW EPISODE_REVIEW AS
+SELECT
+    e.EPISODE_ID,
+    e.CREATED_AT,
+    e.SEVERITY,
+    e.ACTION,
+    e.TITLE,
+    e.SUMMARY,
+    e.LIKELY_CAUSE,
+    e.OCCURRENCES,
+    e.FINGERPRINT,
+    ARRAY_SIZE(e.LESSONS_USED)              AS LESSONS_APPLIED,
+    f.VERDICT,
+    f.NOTE                                  AS FEEDBACK_NOTE,
+    f.SUBMITTED_BY                          AS REVIEWED_BY
+FROM EPISODES e
+LEFT JOIN FEEDBACK f ON f.EPISODE_ID = e.EPISODE_ID
+ORDER BY e.CREATED_AT DESC;
+
+/* Alert volume + accuracy over time — the metric that should improve as the
+   agent learns. */
+CREATE OR REPLACE VIEW AGENT_SCORECARD AS
+SELECT
+    DATE_TRUNC('day', e.CREATED_AT)                                   AS DAY,
+    COUNT(*)                                                          AS EPISODES,
+    COUNT_IF(e.ACTION = 'ALERTED')                                    AS ALERTED,
+    COUNT_IF(e.ACTION = 'SUPPRESSED')                                 AS SUPPRESSED,
+    COUNT_IF(f.VERDICT = 'USEFUL')                                    AS CONFIRMED_USEFUL,
+    COUNT_IF(f.VERDICT = 'NOISE')                                     AS CONFIRMED_NOISE,
+    COUNT_IF(f.VERDICT = 'MISSED')                                    AS MISSED,
+    DIV0(COUNT_IF(f.VERDICT = 'USEFUL'), NULLIF(COUNT_IF(f.VERDICT IS NOT NULL), 0)) AS PRECISION_REVIEWED
+FROM EPISODES e
+LEFT JOIN FEEDBACK f ON f.EPISODE_ID = e.EPISODE_ID
+GROUP BY 1
+ORDER BY 1 DESC;

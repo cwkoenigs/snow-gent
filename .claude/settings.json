@@ -1,0 +1,22 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(make test)",
+      "Bash(make lint)",
+      "Bash(uv run pytest:*)",
+      "Bash(uv run ruff:*)",
+      "Bash(uv run snow-gent doctor)",
+      "Bash(uv pip install:*)",
+      "Bash(uv venv:*)",
+      "Bash(snow sql -q \"SELECT:*\")",
+      "Bash(snow connection list)",
+      "Bash(git status)",
+      "Bash(git diff:*)",
+      "Bash(git log:*)"
+    ],
+    "deny": [
+      "Bash(snow sql -f sql/99_teardown.sql)",
+      "Read(./.env)"
+    ]
+  }
+}

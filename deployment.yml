@@ -1,0 +1,95 @@
+# ---------------------------------------------------------------------------
+# snow-gent deployment variables — the single source of truth.
+#
+# Every Snowflake identifier this project touches is declared here once. The SQL
+# under sql/*.sql.tmpl, the SPCS service spec, and the agent's environment are
+# all rendered from this file:
+#
+#     snow-gent render     (or: make render)  ->  build/
+#
+# To stand up a second environment, copy this file, change the names, and
+# render into a different output directory. Nothing else needs editing.
+#
+# To (re)generate this file interactively — discovering what already exists in
+# the account rather than guessing — run the `configure-deployment` skill.
+# ---------------------------------------------------------------------------
+
+project:
+  name: snow-gent          # image name; lowercased into the registry path
+  image_tag: latest
+
+snowflake:
+  # Used to build the image registry URL. Format: <orgname>-<account_name>.
+  # Get it with: SELECT CURRENT_ORGANIZATION_NAME() || '-' || CURRENT_ACCOUNT_NAME();
+  account: MYORG-MYACCOUNT
+  admin_role: ACCOUNTADMIN      # role that creates account-level objects
+  grant_agent_role_to: SYSADMIN # role that should be able to operate the agent
+
+agent:
+  role: SNOW_GENT_ROLE
+  database: OBSERVABILITY
+  schema: SNOW_GENT
+  warehouse: SNOW_GENT_WH
+  warehouse_size: XSMALL
+
+telemetry:
+  # The event table the agent reads. Point this at an existing one if you have
+  # it; otherwise sql/04 creates it.
+  event_table_database: OBSERVABILITY
+  event_table_schema: TELEMETRY
+  event_table_name: EVENTS
+
+  # Whether sql/04 should set this as the ACCOUNT-level event table. Set to
+  # false when pointing at an event table that is already wired up — otherwise
+  # you will re-point telemetry for the whole account.
+  set_account_event_table: true
+  log_level: ERROR
+  trace_level: ON_EVENT
+
+  # Enabled collectors: event_table, query_history, task_history
+  sources: event_table,query_history,task_history
+
+cortex:
+  # Model availability varies by cloud region. Verify before deploying:
+  #   SELECT SNOWFLAKE.CORTEX.COMPLETE('claude-4-sonnet', 'Reply with OK.');
+  model: claude-4-sonnet
+  embed_model: snowflake-arctic-embed-m-v1.5
+
+notification:
+  integration: SNOW_GENT_EMAIL_INT
+  # Each address must belong to a Snowflake user in this account with a
+  # verified email, or SYSTEM$SEND_EMAIL silently refuses it.
+  recipients:
+    - oncall@example.com
+
+compute:
+  pool: SNOW_GENT_POOL
+  instance_family: CPU_X64_XS
+  min_nodes: 1
+  max_nodes: 1
+  auto_suspend_secs: 3600
+
+service:
+  name: SNOW_GENT_SVC
+  image_repository: SNOW_GENT_IMAGES
+  health_port: 8080
+
+behavior:
+  poll_interval_seconds: 300
+  lookback_minutes: 15          # keep this above the poll interval
+  max_iterations: 12            # tool-loop budget per error
+  max_groups_per_run: 25        # bounds worst-case cost per cycle
+  max_alerts_per_run: 5         # blast-radius cap during a broad outage
+  dedupe_window_minutes: 120
+  min_severity_to_alert: HIGH   # NOISE | LOW | MEDIUM | HIGH | CRITICAL
+
+  # Silencing is privileged: a suppressed signature never reaches the model
+  # again, so a wrong mute is permanent and silent. The agent may only mute
+  # low-severity, high-confidence signatures that have never paged, and every
+  # agent-authored mute expires. Indefinite mutes are humans-only.
+  max_suppress_hours: 168         # 1 week; caps any agent-authored suppression
+  min_confidence_to_suppress: 0.7
+
+  # Start true. Decisions are recorded, no email is sent. Flip to false only
+  # after reviewing a day of episodes.
+  dry_run: true

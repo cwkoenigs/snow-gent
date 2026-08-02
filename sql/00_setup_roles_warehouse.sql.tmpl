@@ -1,0 +1,55 @@
+/* ---------------------------------------------------------------------------
+   00 — Role, warehouse, database.
+
+   RENDERED FROM deployment.yml — do not edit build/sql/*.sql directly.
+
+   Run as <% snowflake.admin_role %> (or a role with CREATE ROLE / CREATE
+   DATABASE / CREATE COMPUTE POOL). Everything after this file runs as
+   <% agent.role %>.
+
+   Principle: the agent gets exactly two capability classes —
+     read-only on telemetry, read/write on its own schema.
+   It never gets write access to anything it monitors.
+--------------------------------------------------------------------------- */
+
+USE ROLE <% snowflake.admin_role %>;
+
+CREATE ROLE IF NOT EXISTS <% agent.role %>
+  COMMENT = 'Runtime role for the <% project.name %> log monitoring agent';
+
+CREATE WAREHOUSE IF NOT EXISTS <% agent.warehouse %>
+  WAREHOUSE_SIZE = <% agent.warehouse_size %>
+  AUTO_SUSPEND = 60
+  AUTO_RESUME = TRUE
+  INITIALLY_SUSPENDED = TRUE
+  COMMENT = 'Small warehouse for agent queries + Cortex inference';
+
+CREATE DATABASE IF NOT EXISTS <% agent.database %>;
+CREATE SCHEMA IF NOT EXISTS <% agent.fqn %>
+  COMMENT = '<% project.name %> agent state: runs, traces, episodes, lessons, alerts';
+
+GRANT USAGE ON WAREHOUSE <% agent.warehouse %> TO ROLE <% agent.role %>;
+GRANT USAGE ON DATABASE  <% agent.database %>  TO ROLE <% agent.role %>;
+GRANT USAGE ON SCHEMA    <% agent.fqn %>       TO ROLE <% agent.role %>;
+/* The schema is owned by <% snowflake.admin_role %> (it was created above), so the
+   agent role needs every CREATE it will actually issue named explicitly.
+   CREATE IMAGE REPOSITORY and CREATE SERVICE are used by files 05 and 06 —
+   omitting them fails the deployment at `CREATE IMAGE REPOSITORY`, because
+   Snowflake checks privileges before IF NOT EXISTS. */
+GRANT CREATE TABLE, CREATE VIEW, CREATE PROCEDURE, CREATE SEQUENCE,
+      CREATE IMAGE REPOSITORY, CREATE SERVICE
+  ON SCHEMA <% agent.fqn %> TO ROLE <% agent.role %>;
+
+/* Cortex LLM + embedding functions. */
+GRANT DATABASE ROLE SNOWFLAKE.CORTEX_USER TO ROLE <% agent.role %>;
+
+/* Read-only visibility into what it monitors.
+   MONITOR on the account is what makes INFORMATION_SCHEMA.QUERY_HISTORY and
+   TASK_HISTORY return other users' failures rather than only the agent's own.
+   Without it the agent is a very quiet, very useless monitor. */
+GRANT MONITOR ON ACCOUNT TO ROLE <% agent.role %>;
+GRANT IMPORTED PRIVILEGES ON DATABASE SNOWFLAKE TO ROLE <% agent.role %>;
+
+/* Grant to whoever operates the agent. */
+GRANT ROLE <% agent.role %> TO ROLE <% snowflake.grant_agent_role_to %>;
+-- GRANT ROLE <% agent.role %> TO USER <your_user>;

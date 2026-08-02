@@ -1,0 +1,115 @@
+/* ---------------------------------------------------------------------------
+   02 — Memory. This is what makes the agent learn.
+
+   RENDERED FROM deployment.yml — the embedding model comes from cortex.embed_model
+   and must match what the running agent uses, or retrieval compares vectors
+   from two different models and returns noise.
+
+   Two layers:
+     LESSONS  — durable, distilled statements ("X during the 02:00 window is the
+                nightly reload, not an incident"). Embedded so they can be
+                retrieved by similarity to whatever error is being triaged.
+     FINGERPRINT_STATS — cheap frequency/recency priors per error signature,
+                maintained deterministically rather than by the model.
+
+   Lessons carry confidence that is *earned*: WIN_COUNT / LOSS_COUNT are updated
+   by the reflection pass based on human verdicts on episodes that cited them.
+   A lesson that keeps producing bad calls decays below the retrieval floor and
+   stops influencing decisions without anyone deleting it.
+--------------------------------------------------------------------------- */
+
+USE ROLE <% agent.role %>;
+USE WAREHOUSE <% agent.warehouse %>;
+USE SCHEMA <% agent.fqn %>;
+
+CREATE TABLE IF NOT EXISTS LESSONS (
+    LESSON_ID    STRING        NOT NULL,
+    KIND         STRING        NOT NULL,   -- SUPPRESS | ESCALATE | CONTEXT | RUNBOOK
+    PATTERN      STRING        NOT NULL,   -- what this lesson applies to (matched semantically)
+    LESSON       STRING        NOT NULL,   -- what to do about it
+    RATIONALE    STRING,                   -- why; carried into the prompt so the model can judge fit
+    SOURCE       STRING,                   -- human_feedback | reflection | agent | seed
+    CONFIDENCE   FLOAT         DEFAULT 0.5,
+    HIT_COUNT    NUMBER        DEFAULT 0,  -- times retrieved into a triage prompt
+    WIN_COUNT    NUMBER        DEFAULT 0,  -- cited by an episode later confirmed correct
+    LOSS_COUNT   NUMBER        DEFAULT 0,  -- cited by an episode later confirmed wrong
+    EMBEDDING    VECTOR(FLOAT, 768),
+    ACTIVE       BOOLEAN       DEFAULT TRUE,
+    CREATED_AT   TIMESTAMP_NTZ NOT NULL DEFAULT SYSDATE(),
+    UPDATED_AT   TIMESTAMP_NTZ NOT NULL DEFAULT SYSDATE(),
+    CONSTRAINT PK_LESSONS PRIMARY KEY (LESSON_ID)
+);
+
+/* Deterministic priors per error signature. The agent reads these; it does not
+   have to remember them, and they cost no tokens to maintain. */
+CREATE TABLE IF NOT EXISTS FINGERPRINT_STATS (
+    FINGERPRINT     STRING        NOT NULL,
+    SOURCE          STRING,
+    SAMPLE_MESSAGE  STRING,
+    FIRST_SEEN      TIMESTAMP_NTZ,
+    LAST_SEEN       TIMESTAMP_NTZ,
+    TOTAL_SEEN      NUMBER        DEFAULT 0,
+    TIMES_ALERTED   NUMBER        DEFAULT 0,
+    TIMES_SUPPRESSED NUMBER       DEFAULT 0,
+    UPDATED_AT      TIMESTAMP_NTZ NOT NULL DEFAULT SYSDATE(),
+    CONSTRAINT PK_FINGERPRINT_STATS PRIMARY KEY (FINGERPRINT)
+);
+
+/* Effective confidence after wins/losses. Retrieval filters on this, not on the
+   raw CONFIDENCE column, so a lesson decays on evidence alone. */
+CREATE OR REPLACE VIEW LESSONS_SCORED AS
+SELECT
+    LESSON_ID, KIND, PATTERN, LESSON, RATIONALE, SOURCE,
+    HIT_COUNT, WIN_COUNT, LOSS_COUNT, EMBEDDING, ACTIVE, CREATED_AT, UPDATED_AT,
+    /* Laplace-smoothed win rate blended with the seeded confidence. A lesson
+       with no verdicts yet keeps its seed; evidence progressively overrides. */
+    ROUND(
+        (CONFIDENCE + (WIN_COUNT + 1.0)) / (1.0 + WIN_COUNT + LOSS_COUNT + 2.0),
+        4
+    ) AS EFFECTIVE_CONFIDENCE
+FROM LESSONS;
+
+/* --------------------------------------------------------------------------
+   Seed lessons. These are the starting priors, not the end state — the agent
+   rewrites and adds to this set as feedback accumulates. Embeddings are
+   populated by the UPDATE below so seeds are retrievable immediately.
+-------------------------------------------------------------------------- */
+INSERT INTO LESSONS (LESSON_ID, KIND, PATTERN, LESSON, RATIONALE, SOURCE, CONFIDENCE)
+SELECT * FROM VALUES
+    ('seed-warehouse-suspend', 'SUPPRESS',
+     'Query failed because the warehouse was suspended or resumed mid-statement',
+     'Treat as LOW unless it recurs more than 5 times in the window. Auto-resume normally recovers it.',
+     'Transient by construction; alerting on it trains reviewers to ignore the channel.',
+     'seed', 0.6),
+    ('seed-statement-timeout', 'CONTEXT',
+     'Statement reached STATEMENT_TIMEOUT_IN_SECONDS and was cancelled',
+     'Check whether the same query text also failed in earlier windows before escalating. A first occurrence is usually a data-volume spike; a repeat is a regression.',
+     'Distinguishing one-off from recurring is the whole signal here.',
+     'seed', 0.6),
+    ('seed-auth-failure', 'ESCALATE',
+     'Authentication or authorization failure, revoked grant, or insufficient privileges',
+     'Escalate to HIGH on first occurrence. Include the role and object name in the alert.',
+     'Access failures are rarely self-healing and often block a whole pipeline.',
+     'seed', 0.7),
+    ('seed-task-failure-chain', 'ESCALATE',
+     'A scheduled task failed and has downstream dependent tasks',
+     'Escalate to HIGH and name the dependent tasks in the alert, since the blast radius is larger than the failing task.',
+     'The failing task is rarely the thing the on-call cares about; the blocked chain is.',
+     'seed', 0.7),
+    ('seed-deploy-window-noise', 'SUPPRESS',
+     'Burst of errors from a single service immediately following a deployment or object replacement',
+     'Prefer WATCHED over ALERTED for the first 10 minutes after a burst starts, unless severity is CRITICAL.',
+     'Deploy-adjacent bursts usually self-resolve; a short hold cuts duplicate pages.',
+     'seed', 0.5)
+AS t(LESSON_ID, KIND, PATTERN, LESSON, RATIONALE, SOURCE, CONFIDENCE)
+WHERE LESSON_ID NOT IN (SELECT LESSON_ID FROM LESSONS);
+
+/* Embed any lesson that does not have a vector yet. Re-runnable, and the model
+   here must stay in sync with cortex.embed_model in deployment.yml. */
+UPDATE LESSONS
+SET EMBEDDING = SNOWFLAKE.CORTEX.EMBED_TEXT_768(
+        '<% cortex.embed_model %>',
+        PATTERN || ' :: ' || LESSON
+    ),
+    UPDATED_AT = SYSDATE()
+WHERE EMBEDDING IS NULL;

@@ -1,0 +1,41 @@
+/* ---------------------------------------------------------------------------
+   04 — Event table (the primary log source).
+
+   RENDERED FROM deployment.yml.
+
+   If you already have an event table, set telemetry.* in deployment.yml to
+   point at it and set `set_account_event_table: false`. The ALTER ACCOUNT
+   statements below are then rendered as comments, so this file becomes a
+   grant-only script and will not re-point telemetry for the whole account.
+
+   Event tables have a fixed schema. The columns <% project.name %> reads:
+     TIMESTAMP           when the record was emitted
+     RECORD_TYPE         'LOG' | 'SPAN' | 'SPAN_EVENT' | 'METRIC'
+     RECORD              severity_text lives here for LOG records
+     VALUE               the log message body
+     RESOURCE_ATTRIBUTES snow.database.name / snow.schema.name / service name
+     SCOPE               logger name
+--------------------------------------------------------------------------- */
+
+USE ROLE <% snowflake.admin_role %>;
+
+CREATE DATABASE IF NOT EXISTS <% telemetry.event_table_database %>;
+CREATE SCHEMA IF NOT EXISTS <% telemetry.event_table_fqn_schema %>;
+
+CREATE EVENT TABLE IF NOT EXISTS <% telemetry.event_table %>;
+
+/* Route account-level telemetry here. Rendered as a comment when
+   telemetry.set_account_event_table is false. */
+<% telemetry.account_event_table_prefix %>ALTER ACCOUNT SET EVENT_TABLE = <% telemetry.event_table %>;
+<% telemetry.account_event_table_prefix %>ALTER ACCOUNT SET LOG_LEVEL = '<% telemetry.log_level %>';
+<% telemetry.account_event_table_prefix %>ALTER ACCOUNT SET TRACE_LEVEL = '<% telemetry.trace_level %>';
+
+GRANT USAGE  ON DATABASE <% telemetry.event_table_database %>  TO ROLE <% agent.role %>;
+GRANT USAGE  ON SCHEMA   <% telemetry.event_table_fqn_schema %> TO ROLE <% agent.role %>;
+GRANT SELECT ON EVENT TABLE <% telemetry.event_table %>         TO ROLE <% agent.role %>;
+
+/* Sanity check — should return rows once anything logs an error. */
+-- SELECT TIMESTAMP, RECORD:severity_text::STRING AS SEVERITY, VALUE::STRING AS MESSAGE
+-- FROM <% telemetry.event_table %>
+-- WHERE RECORD_TYPE = 'LOG' AND TIMESTAMP > DATEADD('hour', -24, SYSDATE())
+-- ORDER BY TIMESTAMP DESC LIMIT 20;

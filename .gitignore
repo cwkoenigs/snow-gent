@@ -1,0 +1,20 @@
+.env
+.env.*
+!.env.example
+
+# Rendered from deployment.yml — regenerate with `make render`, never edit.
+build/
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.uv/
+dist/
+build/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.DS_Store
+*.log
+.snowflake/

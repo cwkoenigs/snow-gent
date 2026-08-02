@@ -1,0 +1,32 @@
+/* ---------------------------------------------------------------------------
+   03 — Email notification integration.
+
+   RENDERED FROM deployment.yml — recipients come from notification.recipients.
+
+   Requires <% snowflake.admin_role %> (or CREATE INTEGRATION on the account).
+
+   Every address in ALLOWED_RECIPIENTS must belong to a Snowflake user in this
+   account whose email is verified. SYSTEM$SEND_EMAIL silently refuses anything
+   else, so verify the list before relying on it in an incident.
+--------------------------------------------------------------------------- */
+
+USE ROLE <% snowflake.admin_role %>;
+
+CREATE NOTIFICATION INTEGRATION IF NOT EXISTS <% notification.integration %>
+  TYPE = EMAIL
+  ENABLED = TRUE
+  ALLOWED_RECIPIENTS = (<% notification.recipients_sql %>)
+  COMMENT = 'Outbound alerts from the <% project.name %> monitoring agent';
+
+GRANT USAGE ON INTEGRATION <% notification.integration %> TO ROLE <% agent.role %>;
+
+/* Verify before trusting it. Should land in your inbox within a minute.
+   `snow-gent doctor` confirms the integration is visible but deliberately does
+   not send mail; this is how you exercise delivery. */
+-- USE ROLE <% agent.role %>;
+-- CALL SYSTEM$SEND_EMAIL(
+--   '<% notification.integration %>',
+--   '<% notification.recipients_csv %>',
+--   '[<% project.name %>] integration test',
+--   'If you are reading this, the notification path works.'
+-- );

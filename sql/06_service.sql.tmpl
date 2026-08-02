@@ -1,0 +1,102 @@
+/* ---------------------------------------------------------------------------
+   06 — The service itself.
+
+   RENDERED FROM deployment.yml. Every env value below comes from that file, so
+   the deployed service and a local `make run-once` read identical settings.
+
+   Push the image first:
+     make build
+     make push REPO=<% service.registry_url %>
+
+   The container authenticates as <% agent.role %> using the OAuth token SPCS
+   mounts at /snowflake/session/token — no key, no password, nothing to rotate.
+--------------------------------------------------------------------------- */
+
+USE ROLE <% agent.role %>;
+USE WAREHOUSE <% agent.warehouse %>;
+USE SCHEMA <% agent.fqn %>;
+
+CREATE SERVICE IF NOT EXISTS <% service.name %>
+  IN COMPUTE POOL <% compute.pool %>
+  QUERY_WAREHOUSE = <% agent.warehouse %>
+  MIN_INSTANCES = 1
+  MAX_INSTANCES = 1
+  COMMENT = '<% project.name %> log monitoring agent'
+  FROM SPECIFICATION $$
+spec:
+  containers:
+    - name: agent
+      image: <% service.image_path %>
+      command: ["snow-gent", "serve"]
+      env:
+        SNOW_GENT_DATABASE: <% agent.database %>
+        SNOW_GENT_SCHEMA: <% agent.schema %>
+        SNOW_GENT_WAREHOUSE: <% agent.warehouse %>
+        SNOW_GENT_ROLE: <% agent.role %>
+        SNOW_GENT_EVENT_TABLE: <% telemetry.event_table %>
+        SNOW_GENT_SOURCES: <% telemetry.sources %>
+        SNOW_GENT_CORTEX_MODEL: <% cortex.model %>
+        SNOW_GENT_EMBED_MODEL: <% cortex.embed_model %>
+        SNOW_GENT_NOTIFICATION_INTEGRATION: <% notification.integration %>
+        SNOW_GENT_ALERT_RECIPIENTS: <% notification.recipients_csv %>
+        SNOW_GENT_POLL_INTERVAL_SECONDS: "<% behavior.poll_interval_seconds %>"
+        SNOW_GENT_LOOKBACK_MINUTES: "<% behavior.lookback_minutes %>"
+        SNOW_GENT_MAX_ITERATIONS: "<% behavior.max_iterations %>"
+        SNOW_GENT_MAX_GROUPS_PER_RUN: "<% behavior.max_groups_per_run %>"
+        SNOW_GENT_MAX_ALERTS_PER_RUN: "<% behavior.max_alerts_per_run %>"
+        SNOW_GENT_DEDUPE_WINDOW_MINUTES: "<% behavior.dedupe_window_minutes %>"
+        SNOW_GENT_MIN_SEVERITY_TO_ALERT: <% behavior.min_severity_to_alert %>
+        SNOW_GENT_MAX_SUPPRESS_HOURS: "<% behavior.max_suppress_hours %>"
+        SNOW_GENT_MIN_CONFIDENCE_TO_SUPPRESS: "<% behavior.min_confidence_to_suppress %>"
+        SNOW_GENT_HEALTH_PORT: "<% service.health_port %>"
+        # Set behavior.dry_run in deployment.yml, then re-render and ALTER.
+        SNOW_GENT_DRY_RUN: "<% behavior.dry_run %>"
+      readinessProbe:
+        port: <% service.health_port %>
+        path: /healthz
+      resources:
+        requests:
+          cpu: 0.5
+          memory: 1Gi
+        limits:
+          cpu: 1
+          memory: 2Gi
+  endpoints:
+    - name: health
+      port: <% service.health_port %>
+      public: false
+  logExporters:
+    eventTableConfig:
+      logLevel: INFO
+$$;
+
+/* --- Operations --------------------------------------------------------- */
+-- SELECT SYSTEM$GET_SERVICE_STATUS('<% service.name %>');
+-- SELECT SYSTEM$GET_SERVICE_LOGS('<% service.name %>', 0, 'agent', 200);
+-- ALTER SERVICE <% service.name %> SUSPEND;
+-- ALTER SERVICE <% service.name %> RESUME;
+
+/* Redeploy after changing deployment.yml or pushing a new image:
+     make render && snow sql -f build/sql/06_service.sql
+   CREATE SERVICE IF NOT EXISTS is a no-op on an existing service, so apply
+   changes with ALTER SERVICE ... FROM SPECIFICATION using the same body. */
+
+/* --------------------------------------------------------------------------
+   Recommended: run the reflection pass on a schedule rather than inside the
+   service loop, so learning happens once a day on a predictable cadence.
+-------------------------------------------------------------------------- */
+-- CREATE OR REPLACE TASK <% project.name %>_REFLECT_TASK
+--   WAREHOUSE = <% agent.warehouse %>
+--   SCHEDULE = 'USING CRON 0 6 * * * America/Chicago'
+-- AS
+--   EXECUTE JOB SERVICE
+--     IN COMPUTE POOL <% compute.pool %>
+--     NAME = <% project.name %>_REFLECT_JOB
+--     FROM SPECIFICATION $$
+-- spec:
+--   containers:
+--     - name: reflect
+--       image: <% service.image_path %>
+--       command: ["snow-gent", "reflect"]
+-- $$;
+-- ALTER TASK <% project.name %>_REFLECT_TASK RESUME;

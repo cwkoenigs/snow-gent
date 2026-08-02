@@ -1,0 +1,51 @@
+/* ---------------------------------------------------------------------------
+   05 — SPCS scaffolding: compute pool + image repository.
+
+   RENDERED FROM deployment.yml.
+
+   The agent is a long-lived, mostly-idle process: it wakes on an interval,
+   issues a handful of queries, and calls Cortex. The pool is sized accordingly;
+   the warehouse does the real work.
+--------------------------------------------------------------------------- */
+
+USE ROLE <% snowflake.admin_role %>;
+
+CREATE COMPUTE POOL IF NOT EXISTS <% compute.pool %>
+  MIN_NODES = <% compute.min_nodes %>
+  MAX_NODES = <% compute.max_nodes %>
+  INSTANCE_FAMILY = <% compute.instance_family %>
+  AUTO_RESUME = TRUE
+  AUTO_SUSPEND_SECS = <% compute.auto_suspend_secs %>
+  COMMENT = 'Compute pool for the <% project.name %> agent service';
+
+GRANT USAGE, MONITOR ON COMPUTE POOL <% compute.pool %> TO ROLE <% agent.role %>;
+GRANT BIND SERVICE ENDPOINT ON ACCOUNT TO ROLE <% agent.role %>;
+
+USE ROLE <% agent.role %>;
+USE SCHEMA <% agent.fqn %>;
+
+CREATE IMAGE REPOSITORY IF NOT EXISTS <% service.image_repository %>;
+
+/* The renderer already computed the registry URL, including the lowercasing
+   that Snowflake applies to identifiers in registry paths — getting that wrong
+   is the most common SPCS deployment failure. Use:
+     make push REPO=<% service.registry_url %>
+   SHOW confirms it matches. */
+SHOW IMAGE REPOSITORIES IN SCHEMA <% agent.fqn %>;
+
+/* --------------------------------------------------------------------------
+   Optional: outbound network access.
+
+   Cortex runs inside Snowflake, so the agent needs NO egress for inference,
+   and email goes out through the notification integration. Only create the
+   objects below if you later add an external destination (Slack, PagerDuty) —
+   doing so gives up the "nothing leaves the account" property.
+-------------------------------------------------------------------------- */
+-- USE ROLE <% snowflake.admin_role %>;
+-- CREATE OR REPLACE NETWORK RULE <% project.name %>_EGRESS
+--   MODE = EGRESS TYPE = HOST_PORT
+--   VALUE_LIST = ('hooks.slack.com:443');
+-- CREATE OR REPLACE EXTERNAL ACCESS INTEGRATION <% project.name %>_EAI
+--   ALLOWED_NETWORK_RULES = (<% project.name %>_EGRESS)
+--   ENABLED = TRUE;
+-- GRANT USAGE ON INTEGRATION <% project.name %>_EAI TO ROLE <% agent.role %>;

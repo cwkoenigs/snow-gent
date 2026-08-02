@@ -1,0 +1,99 @@
+# ---------------------------------------------------------------------------
+# snow-gent deployment variables — TEMPLATE.
+#
+# Copy to deployment.yml at the repo root and fill in. Values marked REQUIRED
+# have no sensible default; everything else can ship as-is.
+#
+# Discover rather than guess — the `configure-deployment` skill has the query
+# for each field. Render with: make render
+# ---------------------------------------------------------------------------
+
+project:
+  name: snow-gent          # image name; lowercased into the registry path
+  image_tag: latest
+
+snowflake:
+  # REQUIRED. Format: <orgname>-<account_name>. Exact value from:
+  #   SELECT CURRENT_ORGANIZATION_NAME() || '-' || CURRENT_ACCOUNT_NAME();
+  account: REPLACE-ME
+  admin_role: ACCOUNTADMIN      # creates account-level objects (role, pool, integration)
+  grant_agent_role_to: SYSADMIN # role that should be able to operate the agent
+
+agent:
+  # Suffix all of these per environment (…_DEV, …_PROD) if running more than one.
+  role: SNOW_GENT_ROLE
+  database: OBSERVABILITY
+  schema: SNOW_GENT
+  warehouse: SNOW_GENT_WH
+  warehouse_size: XSMALL
+
+telemetry:
+  # Point at an existing event table if you have one:
+  #   SHOW PARAMETERS LIKE 'EVENT_TABLE' IN ACCOUNT;
+  #   SHOW EVENT TABLES IN ACCOUNT;
+  event_table_database: OBSERVABILITY
+  event_table_schema: TELEMETRY
+  event_table_name: EVENTS
+
+  # true  -> sql/04 creates the table AND sets it as the account event table.
+  # false -> sql/04 only grants access; the ALTER ACCOUNT lines render as
+  #          comments. Use false when pointing at an already-wired table, so
+  #          installing a monitoring agent does not re-point account telemetry.
+  set_account_event_table: true
+  log_level: ERROR
+  trace_level: ON_EVENT
+
+  # Enabled collectors: event_table, query_history, task_history
+  # query_history and task_history need MONITOR ON ACCOUNT (granted in sql/00).
+  sources: event_table,query_history,task_history
+
+cortex:
+  # Availability varies by cloud region — verify before deploying:
+  #   SELECT SNOWFLAKE.CORTEX.COMPLETE('claude-4-sonnet', 'Reply with OK.');
+  model: claude-4-sonnet
+
+  # Must produce 768 dimensions to match the LESSONS.EMBEDDING column, and must
+  # never change after lessons exist — embeddings from two different models are
+  # not comparable, and retrieval degrades silently.
+  embed_model: snowflake-arctic-embed-m-v1.5
+
+notification:
+  integration: SNOW_GENT_EMAIL_INT
+  # REQUIRED unless behavior.dry_run is true.
+  # Each address must belong to a Snowflake user in this account with a verified
+  # email, or SYSTEM$SEND_EMAIL silently drops it. Cross-check with SHOW USERS.
+  recipients:
+    - REPLACE-ME@example.com
+
+compute:
+  pool: SNOW_GENT_POOL
+  instance_family: CPU_X64_XS   # the agent is mostly idle; the warehouse works
+  min_nodes: 1
+  max_nodes: 1
+  auto_suspend_secs: 3600
+
+service:
+  name: SNOW_GENT_SVC
+  image_repository: SNOW_GENT_IMAGES
+  health_port: 8080
+
+behavior:
+  poll_interval_seconds: 300
+  lookback_minutes: 15          # keep above the poll interval so nothing is missed
+  max_iterations: 12            # tool-loop budget per error
+  max_groups_per_run: 25        # bounds worst-case cost per cycle
+  max_alerts_per_run: 5         # blast-radius cap during a broad outage
+  dedupe_window_minutes: 120
+  min_severity_to_alert: HIGH   # NOISE | LOW | MEDIUM | HIGH | CRITICAL
+
+  # Silencing is privileged: a suppressed signature never reaches the model
+  # again, so a wrong mute is permanent and silent. The agent may only mute
+  # low-severity, high-confidence signatures that have never paged, and every
+  # agent-authored mute expires. Indefinite mutes are humans-only.
+  max_suppress_hours: 168         # 1 week; caps any agent-authored suppression
+  min_confidence_to_suppress: 0.7
+
+  # Leave true for the first deployment. Decisions are recorded and reviewable,
+  # no mail is sent. Flip to false only after reading a day of episodes — that
+  # review is also the first round of training data for the learning loop.
+  dry_run: true

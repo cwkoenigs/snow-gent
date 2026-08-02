@@ -1,0 +1,25 @@
+/* ---------------------------------------------------------------------------
+   99 — Teardown. Destructive. Read it before you run it.
+
+   RENDERED FROM deployment.yml. Not applied by `make sql`.
+
+   This drops the agent's accumulated memory (LESSONS, EPISODES, FEEDBACK).
+   That memory is the only thing in this project that cannot be rebuilt from
+   code — export it first if you intend to redeploy:
+
+     CREATE TABLE <% agent.fqn %>.LESSONS_BACKUP  CLONE <% agent.fqn %>.LESSONS;
+     CREATE TABLE <% agent.fqn %>.EPISODES_BACKUP CLONE <% agent.fqn %>.EPISODES;
+     CREATE TABLE <% agent.fqn %>.FEEDBACK_BACKUP CLONE <% agent.fqn %>.FEEDBACK;
+--------------------------------------------------------------------------- */
+
+USE ROLE <% snowflake.admin_role %>;
+
+DROP SERVICE IF EXISTS <% agent.fqn %>.<% service.name %>;
+DROP COMPUTE POOL IF EXISTS <% compute.pool %>;
+DROP INTEGRATION IF EXISTS <% notification.integration %>;
+
+-- Uncomment to also destroy state and memory.
+-- DROP SCHEMA IF EXISTS <% agent.fqn %> CASCADE;
+
+DROP WAREHOUSE IF EXISTS <% agent.warehouse %>;
+DROP ROLE IF EXISTS <% agent.role %>;
