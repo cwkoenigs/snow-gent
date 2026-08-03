@@ -4,6 +4,15 @@
 
 # Rendered from deployment.yml — regenerate with `make render`, never edit.
 build/
+
+# Also rendered from deployment.yml. It lives here rather than in build/
+# because `snow app deploy` resolves artifact paths from the directory holding
+# it — see render_all.
+/snowflake.yml
+snowflake.log
+
+# `snow app bundle` assembles the upload here.
+output/
 __pycache__/
 *.py[cod]
 .venv/

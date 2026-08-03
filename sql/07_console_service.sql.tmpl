@@ -1,0 +1,109 @@
+/* ---------------------------------------------------------------------------
+   07 — The operations console.
+
+   RENDERED FROM deployment.yml.
+
+   A read-only dashboard over the agent's state tables, deployed the same way
+   the agent is: an ordinary SPCS service from an image in the account's own
+   repository. Not App Runtime — that path is written up in
+   deploy/snowflake.yml.tmpl and is currently blocked upstream.
+
+   Push the image first:
+     make console-image
+     make console-push
+
+   Unlike the agent this service has a PUBLIC endpoint, so Snowflake puts its
+   own login in front of a URL your team can open.
+--------------------------------------------------------------------------- */
+
+USE ROLE <% agent.role %>;
+USE WAREHOUSE <% agent.warehouse %>;
+USE SCHEMA <% agent.fqn %>;
+
+CREATE SERVICE IF NOT EXISTS <% console.service_name %>
+  IN COMPUTE POOL <% compute.pool %>
+  QUERY_WAREHOUSE = <% agent.warehouse %>
+  MIN_INSTANCES = 1
+  MAX_INSTANCES = 1
+  COMMENT = '<% project.name %> operations console (read-only)'
+  FROM SPECIFICATION $$
+spec:
+  containers:
+    - name: console
+      image: <% console.image_path %>
+      env:
+        SNOW_GENT_DATABASE: <% agent.database %>
+        SNOW_GENT_SCHEMA: <% agent.schema %>
+        SNOW_GENT_WAREHOUSE: <% agent.warehouse %>
+        SNOW_GENT_ROLE: <% agent.role %>
+        SNOW_GENT_EVENT_TABLE: <% telemetry.event_table %>
+        SNOW_GENT_SOURCES: <% telemetry.sources %>
+        SNOW_GENT_CORTEX_MODEL: <% cortex.model %>
+        SNOW_GENT_EMBED_MODEL: <% cortex.embed_model %>
+        SNOW_GENT_NOTIFICATION_INTEGRATION: <% notification.integration %>
+        SNOW_GENT_ALERT_RECIPIENTS: <% notification.recipients_csv %>
+        SNOW_GENT_POLL_INTERVAL_SECONDS: "<% behavior.poll_interval_seconds %>"
+        SNOW_GENT_LOOKBACK_MINUTES: "<% behavior.lookback_minutes %>"
+        SNOW_GENT_MAX_GROUPS_PER_RUN: "<% behavior.max_groups_per_run %>"
+        SNOW_GENT_MAX_ALERTS_PER_RUN: "<% behavior.max_alerts_per_run %>"
+        SNOW_GENT_DEDUPE_WINDOW_MINUTES: "<% behavior.dedupe_window_minutes %>"
+        SNOW_GENT_MIN_SEVERITY_TO_ALERT: <% behavior.min_severity_to_alert %>
+        SNOW_GENT_DRY_RUN: "<% behavior.dry_run %>"
+        # Baked into the image by console/Dockerfile; stated here too so a
+        # reader does not have to open the Dockerfile to know where it looks.
+        SNOW_GENT_CONSOLE_WEB_DIST: /app/console/web/dist
+        # Optional: lets the console show process-level facts from the agent's
+        # own health server. Left unset — the agent's endpoint is not public,
+        # and everything the dashboard needs is derived from AGENT_RUNS.
+        # SNOW_GENT_CONSOLE_AGENT_STATUS_URL: ""
+      readinessProbe:
+        port: <% console.app_port %>
+        path: /healthz
+      resources:
+        requests:
+          cpu: 0.5
+          memory: 512Mi
+        limits:
+          cpu: 1
+          memory: 1Gi
+  endpoints:
+    - name: console
+      port: <% console.app_port %>
+      public: true
+  logExporters:
+    eventTableConfig:
+      logLevel: INFO
+$$;
+
+/* --- Get the URL -------------------------------------------------------- */
+-- SHOW ENDPOINTS IN SERVICE <% console.service_name %>;
+
+/* --- Operations --------------------------------------------------------- */
+-- SELECT SYSTEM$GET_SERVICE_STATUS('<% console.service_name %>');
+-- SELECT SYSTEM$GET_SERVICE_LOGS('<% console.service_name %>', 0, 'console', 200);
+-- ALTER SERVICE <% console.service_name %> SUSPEND;
+-- ALTER SERVICE <% console.service_name %> RESUME;
+
+/* Redeploy after pushing a new image. CREATE SERVICE IF NOT EXISTS is a no-op
+   on an existing service, so apply changes with:
+     ALTER SERVICE <% console.service_name %> FROM SPECIFICATION $$ ... $$;
+   using the same body as above. */
+
+/* --------------------------------------------------------------------------
+   A note on privileges, because this differs from the App Runtime path.
+
+   An SPCS container authenticates with the OAuth token Snowflake mounts at
+   /snowflake/session/token, which carries the *service owner's* role —
+   <% agent.role %> — not the role of whoever opened the page. So every viewer
+   of this console reads the state tables through <% agent.role %>, and
+   Snowflake's login on the public endpoint is what controls who gets that far.
+
+   That is strictly weaker than App Runtime's execute_as_caller, where each
+   viewer's own grants apply. It is acceptable here only because the console
+   cannot write: conn.py exposes `query` and has no `execute`. If that ever
+   changes, this trade stops being acceptable and needs revisiting.
+
+   Grant access deliberately:
+     GRANT SERVICE ROLE <% console.service_name %>!ALL_ENDPOINTS
+       TO ROLE <% snowflake.grant_agent_role_to %>;
+-------------------------------------------------------------------------- */

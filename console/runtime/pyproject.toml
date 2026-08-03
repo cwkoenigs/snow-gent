@@ -1,0 +1,30 @@
+# Project metadata for the Snowflake App Runtime build.
+#
+# This exists alongside requirements.txt to test which install strategy the
+# server-side builder picks. Given a requirements.txt it generates
+# `pip install -r requirements.txt` and then fails with `sh: pip: not found`,
+# so the working theory is that the builder image ships uv rather than pip and
+# a pyproject-shaped project routes it down a uv path instead.
+#
+# No dependency on snow-gent here: the agent package ships flattened into the
+# bundle root rather than being installed, so its own dependencies are declared
+# directly below.
+
+[project]
+name = "snow-gent-console-app"
+version = "0.1.0"
+description = "Read-only operations dashboard for snow-gent"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.30",
+    "snowflake-connector-python>=3.12",
+    "PyYAML>=6.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["snow_gent_console", "snow_gent"]

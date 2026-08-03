@@ -8,7 +8,7 @@
       "Bash(uv run snow-gent doctor)",
       "Bash(uv pip install:*)",
       "Bash(uv venv:*)",
-      "Bash(snow sql -q \"SELECT:*\")",
+      "Bash(snow sql -q \"SELECT*\")",
       "Bash(snow connection list)",
       "Bash(git status)",
       "Bash(git diff:*)",

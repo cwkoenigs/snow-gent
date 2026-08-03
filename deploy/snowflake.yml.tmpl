@@ -1,0 +1,109 @@
+# ---------------------------------------------------------------------------
+# GENERATED from deployment.yml by `snow-gent render`. Do not edit.
+#
+# This is the one rendered file that does not live under build/. `snow app
+# deploy` treats the directory holding snowflake.yml as the project root and
+# resolves every artifact path from there, so it has to sit beside the sources
+# it bundles. It is gitignored like everything else generated.
+#
+#   make render          # regenerate this file
+#   make console-deploy  # render, then snow app deploy
+# ---------------------------------------------------------------------------
+
+definition_version: "2"
+
+entities:
+  console:
+    type: snowflake-app
+    identifier:
+      name: <% console.app_name %>
+      database: <% agent.database %>
+      schema: <% agent.schema %>
+
+    # The bundle root has to look like an ordinary FastAPI project, because
+    # the server-side builder auto-detects a framework and generates the
+    # install/start commands itself — it does not run a Dockerfile. Shipping
+    # the repo's own layout means requirements.txt is missing from the root,
+    # nothing matches, and the build fails with "No template matched".
+    #
+    # So: entrypoint and requirements at the root, packages flattened beside
+    # them, and the compiled frontend as plain static files.
+    artifacts:
+      - src: console/runtime/main.py
+        dest: ./main.py
+
+      # pyproject rather than requirements.txt: given the latter the builder
+      # generates `pip install -r requirements.txt` and dies on
+      # `sh: pip: not found`, so the theory under test is that its image ships
+      # uv and a pyproject-shaped project selects a uv install strategy.
+      - src: console/runtime/pyproject.toml
+        dest: ./pyproject.toml
+
+      # The console imports snow_gent for Config and the connection helpers.
+      # It is the same code, not a copy — the alternative is a second config
+      # loader that drifts from the first.
+      - src: src/snow_gent
+        dest: ./snow_gent
+        ignore:
+          - __pycache__
+          - "*.pyc"
+
+      - src: console/api/snow_gent_console
+        dest: ./snow_gent_console
+        ignore:
+          - __pycache__
+          - "*.pyc"
+
+      # Built locally by `make console-build`. The python:fastapi template
+      # installs Python dependencies and will not run npm, so the frontend is
+      # compiled before upload rather than server-side.
+      - src: console/web/dist
+        dest: ./static
+
+      # The snowflake-app entity has no `env:` block the way an SPCS service
+      # spec does, so the container's settings ride along as a file and are
+      # loaded at startup. Same file `make run-once` reads locally, rendered
+      # from the same ENV_MAP — which is what keeps local and deployed honest.
+      - src: build/agent.env
+        dest: ./agent.env
+
+    # No deploy_root here: the snowflake-app flow bundles to output/bundle
+    # regardless of what that field says, so setting it only misleads. The
+    # bundle directory is gitignored.
+
+    query_warehouse: <% agent.warehouse %>
+
+    # Compute pools are deliberately absent. `snow app setup --dry-run` on this
+    # account resolves only database/schema/warehouse, which is how the CLI
+    # signals that the backend manages pools for App Runtime — and its own
+    # generator omits both fields in that case. Naming <% compute.pool %>
+    # explicitly opts out of the managed path and onto a builder that turned
+    # out to have no pip on PATH. Uncomment only if setup starts emitting them.
+    #
+    # build_compute_pool:
+    #   name: <% compute.pool %>
+    # service_compute_pool:
+    #   name: <% compute.pool %>
+
+    code_stage: <% console.code_stage %>
+    app_port: <% console.app_port %>
+
+    # State the framework rather than leaving it to auto-detection. The
+    # detector walks a fixed list (python: django/flask/fastapi/gradio/
+    # streamlit, node: generic/express/react/vite/nextjs) and gives up with
+    # "No template matched" if the root does not look like one of them.
+    spcs_test_project_type: <% console.project_type %>
+
+    # The service runs with the *viewer's* privileges rather than a shared
+    # service role, so Snowflake's own RBAC decides who can read the agent's
+    # state tables. Anyone opening the console needs SELECT on
+    # <% agent.database %>.<% agent.schema %> in their own right.
+    execute_as_caller: <% console.execute_as_caller %>
+
+    # Uncomment if the server-side build cannot reach npm/PyPI on its own.
+    # Whether this is required is an account-level property: `snow app setup`
+    # omits the block when the builder already has package access, and emits
+    # it when it does not. Check yours with `snow app setup --dry-run`.
+    #
+    # build_eai:
+    #   name: <% console.build_eai %>
