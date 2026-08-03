@@ -74,6 +74,38 @@ service:
   image_repository: SNOW_GENT_IMAGES
   health_port: 8080
 
+# The operations console — a read-only dashboard deployed with `snow app
+# deploy` as a Snowflake App Runtime app. Unlike the agent it is an interactive
+# web app, so it gets App Runtime's server-side build rather than the local
+# docker build + image push the agent uses.
+console:
+  # --- SPCS service (the live path, sql/07) ---
+  service_name: SNOW_GENT_CONSOLE_SVC
+
+  # --- Snowflake App Runtime (deploy/snowflake.yml.tmpl) ---
+  # Currently blocked upstream: the builder detects the project correctly, then
+  # fails with `sh: pip: not found` inside its own python:fastapi image. Kept
+  # ready to retry rather than deleted.
+  app_name: SNOW_GENT_CONSOLE
+  code_stage: SNOW_GENT_CONSOLE_CODE   # stage holding the uploaded bundle
+  app_port: 3000                       # port the app service listens on
+
+  # The server-side builder auto-detects a framework from the bundle root and
+  # generates the build commands; it does not run a Dockerfile. Supported:
+  # python:{django,flask,fastapi,gradio,streamlit}, node:{generic,express,
+  # react,vite,nextjs}.
+  project_type: python:fastapi
+
+  # Run queries as whoever opened the console rather than as a shared service
+  # role. A viewer then needs SELECT on the agent's state tables in their own
+  # right, and there is no shared credential anywhere in the deployment.
+  execute_as_caller: true
+
+  # Only used if the server-side build cannot reach npm/PyPI unaided — see the
+  # commented block in deploy/snowflake.yml.tmpl. Left declared so the name has
+  # one home if you do need it.
+  build_eai: SNOW_GENT_BUILD_EAI
+
 behavior:
   poll_interval_seconds: 300
   lookback_minutes: 15          # keep this above the poll interval

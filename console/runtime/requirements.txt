@@ -1,0 +1,16 @@
+# Dependencies for the Snowflake App Runtime build.
+#
+# This file exists so the server-side builder detects a python:fastapi project.
+# It has to be a plain requirements.txt at the bundle root — the builder does
+# not read console/api/pyproject.toml, and the repo's own pyproject declares
+# the agent, which has no web dependencies at all.
+#
+# Keep in step with console/api/pyproject.toml.
+
+fastapi>=0.115
+uvicorn[standard]>=0.30
+
+# The agent package ships flattened into the bundle rather than installed, so
+# its dependencies are declared here instead.
+snowflake-connector-python>=3.12
+PyYAML>=6.0

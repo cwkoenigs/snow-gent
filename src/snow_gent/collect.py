@@ -169,8 +169,8 @@ def _collect_query_history(
             LEFT(QUERY_TEXT, 500) AS QUERY_TEXT
         FROM TABLE(
             INFORMATION_SCHEMA.QUERY_HISTORY(
-                END_TIME_RANGE_START => %(start)s,
-                END_TIME_RANGE_END   => %(end)s,
+                END_TIME_RANGE_START => %(start)s::TIMESTAMP_LTZ,
+                END_TIME_RANGE_END   => %(end)s::TIMESTAMP_LTZ,
                 RESULT_LIMIT         => 1000
             )
         )
@@ -215,8 +215,8 @@ def _collect_task_history(
             ATTEMPT_NUMBER  AS ATTEMPT_NUMBER
         FROM TABLE(
             INFORMATION_SCHEMA.TASK_HISTORY(
-                SCHEDULED_TIME_RANGE_START => %(start)s,
-                SCHEDULED_TIME_RANGE_END   => %(end)s,
+                SCHEDULED_TIME_RANGE_START => %(start)s::TIMESTAMP_LTZ,
+                SCHEDULED_TIME_RANGE_END   => %(end)s::TIMESTAMP_LTZ,
                 RESULT_LIMIT               => 500
             )
         )

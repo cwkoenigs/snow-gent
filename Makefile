@@ -14,6 +14,9 @@ TAG      = $(call var,project.image_tag)
 REGISTRY = $(call var,service.registry_url)
 SERVICE  = $(call var,agent.fqn).$(call var,service.name)
 
+CONSOLE_IMAGE   = $(call var,console.image_name)
+CONSOLE_SERVICE = $(call var,agent.fqn).$(call var,console.service_name)
+
 .PHONY: help
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) \
@@ -79,6 +82,64 @@ logs: ## Tail the SPCS service logs
 .PHONY: status
 status: ## Show service status
 	snow sql -c $(CONN) -q "SELECT SYSTEM\$$GET_SERVICE_STATUS('$(SERVICE)');"
+
+# --- operations console -----------------------------------------------------
+# A separate app under console/ with its own dependencies. The agent image is
+# deliberately not involved: it ships with the connector and PyYAML, and a web
+# framework plus a node build has no business in it.
+
+.PHONY: console-install
+console-install: ## Install the console (API deps + frontend deps)
+	cd console/api && uv sync --extra dev
+	cd console/web && npm install
+
+.PHONY: console-api
+console-api: ## Serve the console API on :8787 (reads the same .env as the agent)
+	cd console/api && uv run snow-gent-console --reload
+
+.PHONY: console-web
+console-web: ## Serve the console frontend on :5173, proxying /api to :8787
+	cd console/web && npm run dev
+
+.PHONY: console-build
+console-build: ## Build the frontend so the API can serve it on its own
+	cd console/web && npm run build
+
+.PHONY: console-check
+console-check: ## Lint + test the console API and typecheck the frontend
+	cd console/api && uv run ruff check . && uv run pytest -q
+	cd console/web && npm run typecheck
+
+.PHONY: console-image
+console-image: ## Build the console image (linux/amd64 for SPCS)
+	docker build --platform linux/amd64 -f console/Dockerfile -t $(CONSOLE_IMAGE):$(TAG) .
+
+.PHONY: console-push
+console-push: ## Tag and push the console image to the Snowflake image repository
+	docker tag $(CONSOLE_IMAGE):$(TAG) $(REGISTRY)/$(CONSOLE_IMAGE):$(TAG)
+	docker push $(REGISTRY)/$(CONSOLE_IMAGE):$(TAG)
+
+.PHONY: console-service
+console-service: render ## Create the console SPCS service
+	snow sql -c $(CONN) -f $(BUILD)/sql/07_console_service.sql
+
+.PHONY: console-url
+console-url: ## Show the console's public endpoint
+	snow sql -c $(CONN) -q "SHOW ENDPOINTS IN SERVICE $(CONSOLE_SERVICE);"
+
+.PHONY: console-status
+console-status: ## Show the console service status
+	snow sql -c $(CONN) -q "SELECT SYSTEM\$$GET_SERVICE_STATUS('$(CONSOLE_SERVICE)');"
+
+.PHONY: console-service-logs
+console-service-logs: ## Tail the console service logs
+	snow sql -c $(CONN) -q "SELECT SYSTEM\$$GET_SERVICE_LOGS('$(CONSOLE_SERVICE)', 0, 'console', 200);"
+
+# --- Snowflake App Runtime (blocked upstream; see console/README.md) --------
+
+.PHONY: console-deploy
+console-deploy: render ## (blocked) Deploy via snow app deploy — App Runtime
+	snow app deploy -c $(CONN)
 
 .PHONY: clean
 clean: ## Remove rendered output
