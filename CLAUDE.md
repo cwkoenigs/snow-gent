@@ -1,31 +1,51 @@
 # CLAUDE.md
 
-Guidance for Claude Code working in this repository.
+This file provides guidance to Claude Code (claude.ai/code) when working with
+code in this repository.
 
 ## What this is
 
 A log-monitoring agent that runs inside Snowflake (SPCS), triages errors with
-Cortex, alerts via email, and learns from human feedback. See `README.md` for
-the overview and `docs/architecture.md` for the component map.
+Cortex, alerts via email, and learns from human feedback. A read-only
+operations console lives under `console/`. See `README.md` for the overview,
+`docs/architecture.md` for the component map, and `console/README.md` for the
+console.
 
 ## Commands
 
 ```bash
 make install    # uv venv + dev deps
 make check      # lint + tests + verify templates render — run before finishing
-make render     # deployment.yml -> build/
+make render     # deployment.yml -> build/ (and snowflake.yml at the repo root)
 make run-once   # one cycle against a real account (needs .env for credentials)
+make reflect    # the learning pass (credit assignment, distillation, retirement)
+make doctor     # verify connectivity, grants, Cortex, notification integration
 make sql        # render, then apply build/sql/0*.sql in order
 make build      # docker build --platform linux/amd64
 ```
 
-Always run `make check` before finishing a change.
+The console is a separate app with separate checks:
+
+```bash
+make console-install   # uv sync (console/api) + npm install (console/web)
+make console-api       # serve the API on :8787 (reads the same .env as the agent)
+make console-web       # frontend on :5173, proxying /api to :8787
+make console-check     # ruff + pytest on the API, tsc on the frontend
+make console-image     # docker build (from the repo root — see below)
+make console-service   # create the console SPCS service (sql/07)
+```
+
+Always run `make check` before finishing a change; run `make console-check` too
+if you touched `console/`.
 
 ## Configuration lives in exactly one place
 
 `deployment.yml` declares every Snowflake identifier. `sql/*.sql.tmpl`, the SPCS
-service spec, and the agent's environment are all rendered from it by
-`render.py` into `build/` (gitignored).
+service specs (agent *and* console), and the agent's environment are all
+rendered from it by `render.py` into `build/` (gitignored). One rendered file —
+`snowflake.yml`, for the blocked App Runtime path — lands at the repo root
+instead, because `snow app deploy` resolves artifact paths from the directory
+holding it. It is gitignored too; never edit it.
 
 **Never hardcode an identifier into a template, and never edit `build/`.** If a
 value belongs to the deployment, add it to `deployment.yml` and reference it as
@@ -85,11 +105,41 @@ platform. `test_agent_contract.py` and `test_agent_loop.py` pin this.
 one unbounded `SELECT` in a busy window will blow the context and kill the loop
 mid-decision.
 
+## The operations console (`console/`)
+
+A dashboard over the agent's state tables (`AGENT_RUNS`, `EPISODES`, `ALERTS`,
+`SUPPRESSIONS`). Its invariants:
+
+- **Read-only, structurally.** `console/api/.../conn.py` exposes `query` and
+  nothing else — there is deliberately no `execute` for a route handler to
+  reach for. A console that could mute or alert would be a second, weaker path
+  around `runner.py`'s guardrails. If the console ever needs to write, that is
+  an argued change to `conn.py`, not a quiet addition.
+- **Two source trees, one deployable.** `console/api` (FastAPI) and
+  `console/web` (Vite + React + TS) exist as separate roots only because `uv`
+  and `npm` each want their own manifest. The Dockerfile builds the web bundle
+  and serves it from the same FastAPI process — one image, one port.
+- **Build the console image from the repo root** (`-f console/Dockerfile .`) —
+  it imports `snow_gent`, so the agent's source must be in the build context.
+  The Makefile target does this already.
+- **Health is derived, not reported.** `_derive_health` in `app.py` works out
+  state from run history alone; an empty window reads `unknown`, never `ok` —
+  a dead agent must not look healthy. `test_health.py` pins it.
+- **No charting library.** The charts are hand-rolled SVG under
+  `console/web/src/charts/` — keep it that way rather than adding a dependency.
+- The agent image is deliberately not involved: a web framework and a node
+  build have no business in it.
+
+`deploy/snowflake.yml.tmpl` is a blocked-upstream App Runtime deployment path,
+kept ready to retry; the working path is the SPCS service in
+`sql/07_console_service.sql.tmpl`. Details in `console/README.md`.
+
 ## Conventions
 
 - Python 3.11+, `uv`, ruff (line length 100).
-- Dependencies stay minimal — the connector and PyYAML. This ships as a
-  container image; think before adding to it.
+- Agent dependencies stay minimal — the connector and PyYAML. This ships as a
+  container image; think before adding to it. (The console has its own
+  dependency set under `console/api` and `console/web`.)
 - SQL in `sql/` is numbered and idempotent. Re-running should be safe.
 - Prompts live in `agent.py` (`SYSTEM_PROMPT`) and `reflect.py`
   (`REFLECT_SYSTEM`). Domain procedure belongs in `skills/`, not in the system
@@ -101,7 +151,7 @@ mid-decision.
 
 **A log source**: a collector in `collect.py` returning dicts with `source`,
 `ts`, `message`, `scope`; register in `_COLLECTORS`; add to `VALID_SOURCES` in
-`config.py`.
+`config.py`. The `add-collector` skill walks through it.
 
 **A skill**: `skills/<name>/SKILL.md` with `name`, `description`, `when_to_use`
 frontmatter. Picked up automatically. Keep the description to one line — it goes
@@ -118,8 +168,9 @@ sensible default, declare it under `behavior:` (or the right section) in
 
 ## Testing
 
-Tests must not require a Snowflake connection. Stub the model (see
-`StubCortex` in `test_agent_loop.py`) and the memory layer.
+Tests must not require a Snowflake connection — this holds for the agent suite
+(`tests/`) and the console suite (`console/api/tests/`) alike. Stub the model
+(see `StubCortex` in `test_agent_loop.py`) and the memory layer.
 
 The suite deliberately concentrates on the boundaries where things go wrong:
 fingerprint stability, the read-only SQL guard against injection and statement
