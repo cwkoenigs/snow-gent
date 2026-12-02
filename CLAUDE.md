@@ -20,6 +20,8 @@ make render     # deployment.yml -> build/ (and snowflake.yml at the repo root)
 make run-once   # one cycle against a real account (needs .env for credentials)
 make reflect    # the learning pass (credit assignment, distillation, retirement)
 make doctor     # verify connectivity, grants, Cortex, notification integration
+make advise     # learn job sizing from query history; log recommendations
+make advise-simulate  # check the sizing learner on a synthetic fleet (no connection)
 make sql        # render, then apply build/sql/0*.sql in order
 make build      # docker build --platform linux/amd64
 ```
@@ -150,6 +152,29 @@ A dashboard over the agent's state tables (`AGENT_RUNS`, `EPISODES`, `ALERTS`,
 `deploy/snowflake.yml.tmpl` is a blocked-upstream App Runtime deployment path,
 kept ready to retry; the working path is the SPCS service in
 `sql/07_console_service.sql.tmpl`. Details in `console/README.md`.
+
+## The advisor (`src/snow_gent/advisor/`)
+
+Learns how each tagged job's runtime responds to warehouse size and logs
+recommendations. A contextual bandit written from scratch, no numpy. See
+`docs/advisor.md`. Its invariants:
+
+- **Recommend-only, structurally.** `store.py` writes to `ADVISOR_*` tables and
+  nothing else. `test_advisor.py` fails if any file in the package contains a
+  warehouse-changing statement. Acting on a recommendation is an argued change
+  with its own deterministic gate, not a line added to `run.py`.
+- **Size effects are fitted within a job, never across jobs.** Features are
+  centred on the job's own means in `SizingModel.fit`. Pooling looks simpler
+  and learns the opposite of the truth, because heavy jobs sit on big
+  warehouses.
+- **A recommendation and an experiment stay separate outputs.** `CHANGE` needs
+  evidence; `EXPLORE_SIZE` is for when there is none yet.
+- **The model is rebuilt from `ADVISOR_JOB_RUNS` every pass.** No persisted
+  model state. Keep it deterministic.
+- **Check the learner in the simulator** (`make advise-simulate`) after any
+  change to `bandit.py` or `sizing.py`. It is the only place a recommendation
+  can be compared against the truth.
+- It is separate from the alerting loop: nothing in `runner.py` imports it.
 
 ## Conventions
 

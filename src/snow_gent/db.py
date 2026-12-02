@@ -140,6 +140,18 @@ class Db:
         with self.conn.cursor() as cur:
             cur.execute(sql, params)
 
+    def executemany(self, sql: str, rows: Sequence[dict[str, Any]]) -> None:
+        """Run one INSERT ... VALUES for many rows.
+
+        The connector folds these into multi-row inserts. Writing a few
+        thousand rows one statement at a time takes minutes and that many
+        round trips; this takes one.
+        """
+        if not rows:
+            return
+        with self.conn.cursor() as cur:
+            cur.executemany(sql, list(rows))
+
     def scalar(self, sql: str, params: Sequence[Any] | dict[str, Any] | None = None) -> Any:
         with self.conn.cursor() as cur:
             cur.execute(sql, params)

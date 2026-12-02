@@ -106,6 +106,16 @@ console:
   # one home if you do need it.
   build_eai: SNOW_GENT_BUILD_EAI
 
+# The advisor learns how each tagged job's runtime responds to warehouse size
+# and logs recommendations. It never changes a warehouse. See docs/advisor.md.
+advisor:
+  # What an hour of a job's runtime is worth, in credits. This is the whole
+  # trade-off: at 0 the advisor only minimises compute spend and favours small
+  # warehouses; higher values make it willing to pay for speed.
+  time_value_credits_per_hour: 1.0
+  # Never recommend or suggest trying anything larger than this.
+  max_size: 2X-Large
+
 behavior:
   poll_interval_seconds: 300
   lookback_minutes: 15          # must cover the poll interval; the agent refuses to start otherwise

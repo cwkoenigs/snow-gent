@@ -98,6 +98,10 @@ class Config:
     max_lessons_retrieved: int
     min_lesson_confidence: float
 
+    # Advisor (recommendations only; see advisor/__init__.py)
+    advisor_time_value: float
+    advisor_max_size: str
+
     # Runtime
     skills_dir: Path
     dry_run: bool
@@ -167,6 +171,20 @@ class Config:
             if value < 1:
                 raise ConfigError(f"{name} must be at least 1, got {value}")
 
+        advisor_time_value = _float("SNOW_GENT_ADVISOR_TIME_VALUE", 1.0)
+        if advisor_time_value < 0:
+            raise ConfigError("SNOW_GENT_ADVISOR_TIME_VALUE must not be negative")
+        advisor_max_size = _str("SNOW_GENT_ADVISOR_MAX_SIZE", "2X-Large")
+        # Imported here, not at module top: config is imported by everything,
+        # and the advisor should not be on that path for the alerting loop.
+        from .advisor.sizing import SIZES, size_index
+
+        if size_index(advisor_max_size) is None:
+            raise ConfigError(
+                f"SNOW_GENT_ADVISOR_MAX_SIZE must be one of {list(SIZES)}, "
+                f"got {advisor_max_size!r}"
+            )
+
         return cls(
             database=_str("SNOW_GENT_DATABASE", "OBSERVABILITY"),
             schema=_str("SNOW_GENT_SCHEMA", "SNOW_GENT"),
@@ -191,6 +209,8 @@ class Config:
             min_confidence_to_suppress=_float("SNOW_GENT_MIN_CONFIDENCE_TO_SUPPRESS", 0.7),
             max_lessons_retrieved=_int("SNOW_GENT_MAX_LESSONS", 6),
             min_lesson_confidence=_float("SNOW_GENT_MIN_LESSON_CONFIDENCE", 0.25),
+            advisor_time_value=advisor_time_value,
+            advisor_max_size=advisor_max_size,
             skills_dir=Path(_str("SNOW_GENT_SKILLS_DIR", "skills")),
             dry_run=dry_run,
             health_port=_int("SNOW_GENT_HEALTH_PORT", 8080),

@@ -105,6 +105,7 @@ line can do is get itself classified wrongly.
 | `notify.py` | Email delivery and alert formatting | No |
 | `reflect.py` | Credit assignment, distillation, retirement | Partly |
 | `server.py` | Health endpoint and the service loop | No |
+| `advisor/` | Separate from the loop above: job footprint, baselines, and warehouse-size recommendations from a from-scratch bandit. Recommend-only. See `advisor.md`. | No LLM |
 
 ## Data model
 

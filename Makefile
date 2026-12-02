@@ -58,6 +58,18 @@ run-once: render ## Run a single monitoring cycle locally
 reflect: render ## Run the learning pass (distil lessons from episodes + feedback)
 	uv run snow-gent reflect
 
+.PHONY: advise
+advise: render ## Learn job sizing from query history and log recommendations (changes nothing)
+	uv run snow-gent advise
+
+.PHONY: advise-simulate
+advise-simulate: ## Check the sizing learner against a synthetic fleet (no connection needed)
+	uv run snow-gent advise --simulate
+
+.PHONY: advisor-sql
+advisor-sql: render ## Create the advisor's tables and views (sql/08)
+	snow sql -c $(CONN) -f $(BUILD)/sql/08_advisor.sql
+
 .PHONY: doctor
 doctor: render ## Verify connectivity, grants, Cortex, and the notification integration
 	uv run snow-gent doctor
