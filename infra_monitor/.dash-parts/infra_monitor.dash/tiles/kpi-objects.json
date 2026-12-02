@@ -1,0 +1,41 @@
+{
+  "tile_id": "kpi-objects",
+  "type": "chart",
+  "sql": "SELECT COUNT(*) AS CURRENT_VALUE\nFROM INFRA_MONITOR.CORE.V_OBJECT_INVENTORY\nWHERE\n    FUNCTIONAL_LAYER <> '0-SYSTEM'",
+  "spec": {
+    "$schema": "https://vega.github.io/schema/vega-lite/v6.json",
+    "data": {
+      "name": "values"
+    },
+    "usermeta": {
+      "snowflake": {
+        "chartType": "scorecard",
+        "scorecardConfig": {
+          "currentColumn": "CURRENT_VALUE",
+          "format": "decimal",
+          "decimals": 0,
+          "abbreviate": true,
+          "deltaColorMode": "increasesBetter",
+          "comparisonMode": "manual",
+          "comparisonEnabled": false,
+          "sparklineEnabled": false,
+          "labelEnabled": false,
+          "labelField": ""
+        },
+        "columnTypes": [
+          {
+            "name": "CURRENT_VALUE",
+            "type": "NUMBER"
+          }
+        ]
+      }
+    }
+  },
+  "title": "Monitored objects",
+  "position": {
+    "x": 0,
+    "y": 0,
+    "w": 3,
+    "h": 2
+  }
+}

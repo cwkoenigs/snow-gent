@@ -1,0 +1,11 @@
+-- Rendered from infra_monitor/v2/monitor.yml by `python -m imon render`. Do not edit.
+--
+-- Build (or rebuild) every monitored view as the CURRENT role, then show what
+-- each one resolved to. Re-run after the role's grants change. Any row with
+-- IS_DEGRADED = TRUE names, in TO_UPGRADE, the grant that would fix it.
+
+CALL <% monitor.fqn %>.SETUP();
+
+SELECT VIEW_NAME, SOURCE_USED, WINDOW_DAYS, IS_DEGRADED, TO_UPGRADE
+FROM <% monitor.fqn %>.V_BUILD_STATUS
+ORDER BY IS_DEGRADED DESC, VIEW_NAME;

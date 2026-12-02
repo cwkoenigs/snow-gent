@@ -1,0 +1,24 @@
+name: V_STORAGE_BY_DATABASE
+order: 30
+purpose: Active, time-travel and fail-safe bytes per database (cost).
+columns:
+  - {name: DATABASE_NAME, type: STRING}
+  - {name: ACTIVE_BYTES, type: NUMBER}
+  - {name: TIME_TRAVEL_BYTES, type: NUMBER}
+  - {name: FAILSAFE_BYTES, type: NUMBER}
+candidates:
+  - source: ACCOUNT_USAGE
+    sql: |
+      SELECT TABLE_CATALOG AS DATABASE_NAME, SUM(ACTIVE_BYTES) AS ACTIVE_BYTES,
+             SUM(TIME_TRAVEL_BYTES) AS TIME_TRAVEL_BYTES, SUM(FAILSAFE_BYTES) AS FAILSAFE_BYTES
+      FROM SNOWFLAKE.ACCOUNT_USAGE.TABLE_STORAGE_METRICS
+      WHERE DELETED = FALSE
+      GROUP BY 1
+  # Active bytes only, summed from whatever inventory the role could build.
+  # Must stay ordered after V_OBJECT_INVENTORY_BASE; the catalog loader checks.
+  - source: DERIVED
+    sql: |
+      SELECT DATABASE_NAME, SUM(BYTES) AS ACTIVE_BYTES, NULL::NUMBER AS TIME_TRAVEL_BYTES,
+             NULL::NUMBER AS FAILSAFE_BYTES
+      FROM <% monitor.fqn %>.V_OBJECT_INVENTORY_BASE
+      GROUP BY 1

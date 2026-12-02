@@ -1,0 +1,28 @@
+{
+  "tile_id": "layer-category",
+  "type": "chart",
+  "title": "Objects by functional layer and category",
+  "datasources": [
+    "ds-layer-category"
+  ],
+  "spec": {
+    "mark": "bar",
+    "encoding": {
+      "x": {
+        "field": "LAYER",
+        "type": "nominal",
+        "title": null
+      },
+      "y": {
+        "field": "OBJECTS",
+        "type": "quantitative",
+        "aggregate": "sum",
+        "title": "Objects"
+      },
+      "color": {
+        "field": "CATEGORY",
+        "type": "nominal"
+      }
+    }
+  }
+}

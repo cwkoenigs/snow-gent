@@ -1,0 +1,33 @@
+name: V_QUERY_HEALTH_DAILY
+order: 50
+purpose: Queries, failures and average runtime per warehouse per day (health).
+window: windows.query_days
+columns:
+  - {name: DAY, type: DATE}
+  - {name: WAREHOUSE_NAME, type: STRING}
+  - {name: QUERIES, type: NUMBER}
+  - {name: FAILED, type: NUMBER}
+  - {name: AVG_SEC, type: FLOAT}
+candidates:
+  # ACCOUNT_USAGE and the table function spell failure differently
+  # ('FAIL' against 'FAILED_WITH_ERROR'); each candidate uses its own.
+  - source: ACCOUNT_USAGE
+    max_days: 365
+    sql: |
+      SELECT TO_DATE(START_TIME) AS DAY, COALESCE(WAREHOUSE_NAME, '(no warehouse)') AS WAREHOUSE_NAME,
+             COUNT(*) AS QUERIES, COUNT_IF(EXECUTION_STATUS = 'FAIL') AS FAILED,
+             AVG(TOTAL_ELAPSED_TIME) / 1000 AS AVG_SEC
+      FROM SNOWFLAKE.ACCOUNT_USAGE.QUERY_HISTORY
+      WHERE START_TIME >= DATEADD(day, -<% window_days %>, CURRENT_DATE())
+      GROUP BY 1, 2
+  # Same 7-day function limit as task history; v1 also stopped at 6.
+  - source: INFO_SCHEMA_FUNCTION
+    max_days: 6
+    sql: |
+      SELECT TO_DATE(START_TIME) AS DAY, COALESCE(WAREHOUSE_NAME, '(no warehouse)') AS WAREHOUSE_NAME,
+             COUNT(*) AS QUERIES, COUNT_IF(EXECUTION_STATUS = 'FAILED_WITH_ERROR') AS FAILED,
+             AVG(TOTAL_ELAPSED_TIME) / 1000 AS AVG_SEC
+      FROM TABLE(<% monitor.database %>.INFORMATION_SCHEMA.QUERY_HISTORY(
+             END_TIME_RANGE_START => DATEADD('day', -<% window_days %>, CURRENT_TIMESTAMP()),
+             RESULT_LIMIT => 10000))
+      GROUP BY 1, 2

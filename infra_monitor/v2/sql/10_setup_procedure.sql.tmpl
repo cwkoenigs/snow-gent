@@ -1,0 +1,178 @@
+-- Rendered from infra_monitor/v2/monitor.yml and catalog/*.yml by `python -m imon render`.
+-- Do not edit: change the sources and re-render.
+--
+-- SETUP() probes what the CURRENT role can read and builds every catalog view
+-- from the best source that both builds and has the catalog's columns, falling
+-- back in catalog order to a STUB with exactly those columns. V_BUILD_STATUS
+-- reports the source each view landed on, the window it covers, and the grant
+-- that would upgrade a degraded view.
+
+CREATE OR REPLACE PROCEDURE <% monitor.fqn %>.SETUP()
+RETURNS TABLE (VIEW_NAME STRING, SOURCE_USED STRING, WINDOW_DAYS NUMBER, FALLBACK_REASONS STRING)
+LANGUAGE SQL
+EXECUTE AS CALLER
+AS
+$$
+DECLARE
+    dbs ARRAY DEFAULT ARRAY_CONSTRUCT();
+    dbname STRING;
+    vname STRING;
+    built STRING;
+    built_window NUMBER;
+    body STRING;
+    part STRING;
+    first_db_err STRING;
+    got STRING;
+    err STRING;
+    run_ts TIMESTAMP_LTZ DEFAULT CURRENT_TIMESTAMP();
+    res RESULTSET;
+BEGIN
+    -- The candidate SQL is compiled into this procedure from catalog/*.yml and
+    -- loaded into a TEMPORARY table, which no other session can see or write.
+    -- It is never read from a permanent table: this procedure runs with the
+    -- caller's rights (usually an admin role) and executes that text, so a
+    -- writable candidates table would let anyone with INSERT on it run SQL as
+    -- whoever calls SETUP() next. v1's VIEW_CANDIDATES table, if present, is
+    -- ignored.
+    CREATE OR REPLACE TEMPORARY TABLE <% monitor.fqn %>.SETUP_CANDIDATES AS
+    SELECT column1::NUMBER AS VIEW_ORDER, column2::STRING AS VIEW_NAME,
+           column3::NUMBER AS PRIORITY, column4::STRING AS SOURCE,
+           column5::NUMBER AS WINDOW_DAYS, column6::STRING AS EXPECTED_COLUMNS,
+           column7::STRING AS BEST_SOURCE, column8::STRING AS UPGRADE_HINT,
+           column9::STRING AS SQL_TEXT
+    FROM VALUES
+<% catalog.candidates_values %>;
+
+    -- Every database this role can see, for the INFO_SCHEMA_PER_DB fallbacks.
+    SHOW DATABASES;
+    SELECT ARRAY_AGG("name") INTO :dbs
+    FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()))
+    WHERE "name" NOT IN (<% scope.excluded_databases_sql %>);
+
+    LET view_rs RESULTSET := (SELECT VIEW_NAME FROM <% monitor.fqn %>.SETUP_CANDIDATES
+                              GROUP BY VIEW_NAME ORDER BY MIN(VIEW_ORDER));
+    LET vc CURSOR FOR view_rs;
+    FOR v IN vc DO
+        vname := v.VIEW_NAME;
+        built := NULL;
+        built_window := NULL;
+        err := '';
+        LET crs RESULTSET := (SELECT SOURCE, WINDOW_DAYS, EXPECTED_COLUMNS, SQL_TEXT
+                              FROM <% monitor.fqn %>.SETUP_CANDIDATES
+                              WHERE VIEW_NAME = :vname ORDER BY PRIORITY);
+        LET cc CURSOR FOR crs;
+        FOR c IN cc DO
+            IF (built IS NULL) THEN
+                body := c.SQL_TEXT;
+                IF (c.SOURCE = 'INFO_SCHEMA_PER_DB') THEN
+                    body := NULL;
+                    first_db_err := NULL;
+                    FOR i IN 0 TO ARRAY_SIZE(dbs) - 1 DO
+                        dbname := dbs[i]::STRING;
+                        part := REPLACE(c.SQL_TEXT, '{DB}', '"' || dbname || '"');
+                        BEGIN
+                            EXECUTE IMMEDIATE 'SELECT 1 FROM (' || part || ') LIMIT 1';
+                            body := IFF(body IS NULL, part, body || ' UNION ALL ' || part);
+                        EXCEPTION
+                            -- Not readable by this role: skip the database. Keep the
+                            -- first reason, so "no readable databases" is diagnosable
+                            -- rather than a dead end (v1 discarded it).
+                            WHEN OTHER THEN
+                                first_db_err := COALESCE(first_db_err, dbname || ': ' || LEFT(SQLERRM, 150));
+                        END;
+                    END FOR;
+                    IF (body IS NULL) THEN
+                        err := err || c.SOURCE || ': no readable databases (first refusal: '
+                               || COALESCE(first_db_err, 'none visible') || ') | ';
+                    END IF;
+                END IF;
+                IF (body IS NOT NULL) THEN
+                    BEGIN
+                        EXECUTE IMMEDIATE 'CREATE OR REPLACE VIEW <% monitor.fqn %>.' || vname || ' AS ' || body;
+                        EXECUTE IMMEDIATE 'SELECT * FROM <% monitor.fqn %>.' || vname || ' LIMIT 1';
+                        -- A candidate that builds with the wrong columns is a failure,
+                        -- not a success: every dashboard tile reading this view would
+                        -- break. Fall through to the next candidate instead.
+                        SELECT LISTAGG(COLUMN_NAME, ',') WITHIN GROUP (ORDER BY COLUMN_NAME) INTO :got
+                        FROM <% monitor.database %>.INFORMATION_SCHEMA.COLUMNS
+                        WHERE TABLE_SCHEMA = '<% monitor.schema %>' AND TABLE_NAME = :vname;
+                        IF (got = c.EXPECTED_COLUMNS) THEN
+                            built := c.SOURCE;
+                            built_window := c.WINDOW_DAYS;
+                        ELSE
+                            err := err || c.SOURCE || ': built, but columns [' || COALESCE(got, '')
+                                   || '] differ from the catalog [' || c.EXPECTED_COLUMNS || '] | ';
+                        END IF;
+                    EXCEPTION
+                        WHEN OTHER THEN err := err || c.SOURCE || ': ' || LEFT(SQLERRM, 200) || ' | ';
+                    END;
+                END IF;
+            END IF;
+        END FOR;
+        INSERT INTO <% monitor.fqn %>.BUILD_LOG
+            (VIEW_NAME, SOURCE_USED, FALLBACK_REASONS, BUILT_BY_ROLE, ACCOUNT_NAME, BUILT_AT,
+             WINDOW_DAYS, BEST_SOURCE, UPGRADE_HINT)
+        SELECT :vname, COALESCE(:built, 'FAILED'), NULLIF(:err, ''), CURRENT_ROLE(), CURRENT_ACCOUNT(),
+               :run_ts, :built_window, MAX(BEST_SOURCE),
+               REPLACE(MAX(UPGRADE_HINT), '{ROLE}', CURRENT_ROLE())
+        FROM <% monitor.fqn %>.SETUP_CANDIDATES
+        WHERE VIEW_NAME = :vname;
+    END FOR;
+
+    -- Taxonomy: structural category + functional layer + ownership + freshness.
+    CREATE OR REPLACE VIEW <% monitor.fqn %>.V_OBJECT_INVENTORY AS
+    SELECT
+        b.DATABASE_NAME, b.SCHEMA_NAME, b.OBJECT_NAME, b.OBJECT_TYPE, b.OWNER_ROLE,
+        b.CREATED, b.LAST_ALTERED, b.ROW_COUNT, b.BYTES,
+        b.DATABASE_NAME || '.' || b.SCHEMA_NAME || '.' || b.OBJECT_NAME AS OBJECT_FQN,
+        CASE
+            WHEN b.OBJECT_TYPE IN ('BASE TABLE', 'EXTERNAL TABLE') THEN 'Storage'
+            WHEN b.OBJECT_TYPE IN ('VIEW', 'MATERIALIZED VIEW') THEN 'Logical (views)'
+            WHEN b.OBJECT_TYPE = 'DYNAMIC TABLE' THEN 'Pipeline'
+            WHEN b.OBJECT_TYPE IN ('STAGE', 'PIPE') THEN 'Ingestion'
+            WHEN b.OBJECT_TYPE IN ('FUNCTION', 'PROCEDURE') THEN 'Code'
+            WHEN b.OBJECT_TYPE = 'EVENT TABLE' THEN 'Observability'
+            ELSE 'Other'
+        END AS OBJECT_CATEGORY,
+        COALESCE(l.LAYER, '9-UNCLASSIFIED') AS FUNCTIONAL_LAYER,
+        CASE
+            WHEN l.LAYER = '0-SYSTEM' THEN 'SYSTEM'
+            WHEN b.OWNER_ROLE IS NULL THEN 'ORPHANED'
+            WHEN b.OWNER_ROLE IN (<% security.admin_roles_sql %>) THEN 'ADMIN ROLE'
+            ELSE 'TEAM ROLE'
+        END AS OWNER_KIND,
+        DATEDIFF(day, b.LAST_ALTERED, CURRENT_TIMESTAMP()) AS DAYS_SINCE_CHANGE,
+        CASE
+            WHEN b.OBJECT_TYPE NOT IN ('BASE TABLE', 'DYNAMIC TABLE', 'EXTERNAL TABLE', 'EVENT TABLE') THEN 'N/A'
+            WHEN DATEDIFF(day, b.LAST_ALTERED, CURRENT_TIMESTAMP()) <= <% freshness.fresh_days %> THEN '<% freshness.fresh_label %>'
+            WHEN DATEDIFF(day, b.LAST_ALTERED, CURRENT_TIMESTAMP()) <= <% freshness.recent_days %> THEN '<% freshness.recent_label %>'
+            WHEN DATEDIFF(day, b.LAST_ALTERED, CURRENT_TIMESTAMP()) <= <% freshness.aging_days %> THEN '<% freshness.aging_label %>'
+            ELSE '<% freshness.stale_label %>'
+        END AS FRESHNESS
+    FROM <% monitor.fqn %>.V_OBJECT_INVENTORY_BASE b
+    LEFT JOIN <% monitor.fqn %>.LAYER_RULES l
+        ON UPPER(b.DATABASE_NAME || '.' || b.SCHEMA_NAME) RLIKE l.PATTERN
+    QUALIFY ROW_NUMBER() OVER (
+        PARTITION BY b.DATABASE_NAME, b.SCHEMA_NAME, b.OBJECT_NAME, b.OBJECT_TYPE
+        ORDER BY l.PRIORITY NULLS LAST) = 1;
+
+    -- Latest build per catalog view: what the dashboard's capabilities tile reads,
+    -- and the in-account doctor. Limited to the current catalog so a view that was
+    -- renamed or removed (v1's V_TASK_RUNS_7D) does not linger as a stale row.
+    CREATE OR REPLACE VIEW <% monitor.fqn %>.V_BUILD_STATUS AS
+    SELECT VIEW_NAME, SOURCE_USED, WINDOW_DAYS,
+           COALESCE(SOURCE_USED <> BEST_SOURCE, FALSE) AS IS_DEGRADED,
+           IFF(SOURCE_USED <> BEST_SOURCE, UPGRADE_HINT, NULL) AS TO_UPGRADE,
+           FALLBACK_REASONS, BUILT_BY_ROLE, ACCOUNT_NAME, BUILT_AT
+    FROM <% monitor.fqn %>.BUILD_LOG
+    WHERE VIEW_NAME IN (<% catalog.view_names_sql %>)
+    QUALIFY ROW_NUMBER() OVER (PARTITION BY VIEW_NAME ORDER BY BUILT_AT DESC) = 1;
+
+    DROP TABLE IF EXISTS <% monitor.fqn %>.SETUP_CANDIDATES;
+
+    res := (SELECT VIEW_NAME, SOURCE_USED, WINDOW_DAYS, FALLBACK_REASONS
+            FROM <% monitor.fqn %>.BUILD_LOG
+            WHERE BUILT_AT = :run_ts ORDER BY VIEW_NAME);
+    RETURN TABLE(res);
+END;
+$$;

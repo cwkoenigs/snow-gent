@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title><% title %> (snapshot)</title>
+<style>
+.viz-root {
+  color-scheme: light;
+  --page: #f9f9f9; --surface-1: #ffffff; --text-primary: #191919; --text-secondary: #666666;
+  --grid: #e7e7e7; --baseline: #c2c2c2; --border: rgba(11,11,11,0.10);
+  --critical: #dc3c3d; --serious: #f18a59;
+}
+@media (prefers-color-scheme: dark) {
+  :root:where(:not([data-theme="light"])) .viz-root {
+    color-scheme: dark;
+    --page: #0b0b0b; --surface-1: #191919; --text-primary: #efefef; --text-secondary: #9c9c9c;
+    --grid: #303030; --baseline: #474747; --border: rgba(255,255,255,0.10);
+  }
+}
+:root[data-theme="dark"] .viz-root {
+  color-scheme: dark;
+  --page: #0b0b0b; --surface-1: #191919; --text-primary: #efefef; --text-secondary: #9c9c9c;
+  --grid: #303030; --baseline: #474747; --border: rgba(255,255,255,0.10);
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+.viz-root { min-height: 100vh; background: var(--page); color: var(--text-primary);
+  font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; padding: 20px 24px 40px; }
+header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; margin-bottom: 12px; }
+h1 { font-size: 20px; font-weight: 600; margin: 0; }
+.meta { color: var(--text-secondary); font-size: 13px; }
+.warn { color: var(--text-primary); font-weight: 600; }
+.warn span, .error span { color: var(--critical); }
+[role=tablist] { display: flex; gap: 4px; border-bottom: 1px solid var(--border); margin-bottom: 16px; }
+[role=tab] { font: inherit; background: none; border: 0; padding: 8px 12px; cursor: pointer;
+  color: var(--text-secondary); border-bottom: 2px solid transparent; }
+[role=tab][aria-selected=true] { color: var(--text-primary); border-bottom-color: var(--text-primary); font-weight: 600; }
+.grid { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); grid-auto-rows: 84px; gap: 12px; }
+.grid[hidden] { display: none; }
+.cell { min-width: 0; min-height: 0; }
+.tile, .stat-tile { height: 100%; background: var(--surface-1); border: 1px solid var(--border);
+  border-radius: 8px; padding: 12px 14px; display: flex; flex-direction: column; overflow: hidden; }
+h3 { font-size: 13px; font-weight: 600; margin: 0 0 2px; }
+.desc { color: var(--text-secondary); font-size: 12px; margin: 0 0 6px; }
+.stat { font-size: 40px; font-weight: 600; margin: auto 0 4px; }
+.chart { flex: 1; min-height: 0; width: 100%; }
+details { font-size: 12px; color: var(--text-secondary); }
+details[open] { max-height: 45%; overflow: auto; }
+.scroll { overflow: auto; flex: 1; min-height: 0; }
+table { border-collapse: collapse; width: 100%; font-size: 12px; }
+th, td { text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--grid);
+  white-space: nowrap; font-variant-numeric: tabular-nums; }
+th { position: sticky; top: 0; background: var(--surface-1); color: var(--text-secondary); font-weight: 600; }
+td { max-width: 420px; overflow: hidden; text-overflow: ellipsis; }
+.null, .empty, .note { color: var(--text-secondary); }
+.error { color: var(--text-primary); }
+</style>
+<script src="https://cdn.jsdelivr.net/npm/vega@5"></script>
+<script src="https://cdn.jsdelivr.net/npm/vega-lite@5"></script>
+<script src="https://cdn.jsdelivr.net/npm/vega-embed@6"></script>
+</head>
+<body>
+<div class="viz-root">
+<header><h1><% title %></h1><span class="meta"><% meta %></span><% status %></header>
+<nav role="tablist"><% tabs %></nav>
+<% panels %>
+</div>
+<script type="application/json" id="viz-data"><% payload %></script>
+<script>
+(() => {
+  const data = JSON.parse(document.getElementById("viz-data").textContent);
+  const root = document.querySelector(".viz-root");
+  const css = (name) => getComputedStyle(root).getPropertyValue(name).trim();
+  const isDark = () => css("color-scheme") === "dark";
+
+  function theme() {
+    const ink2 = css("--text-secondary"), grid = css("--grid"), base = css("--baseline");
+    const series1 = isDark() ? data.dark["#257de0"] : "#257de0";
+    return {
+      background: css("--surface-1"),
+      font: "system-ui, -apple-system, Segoe UI, sans-serif",
+      view: { stroke: null },
+      axis: { labelColor: ink2, titleColor: ink2, gridColor: grid, domainColor: base,
+               tickColor: base, titleFontWeight: "normal", labelFontSize: 11, titleFontSize: 11 },
+      legend: { labelColor: ink2, titleColor: ink2, titleFontWeight: "normal", orient: "bottom" },
+      mark: { color: series1, tooltip: true },
+      // A 2px surface gap between adjacent fills keeps stacked segments distinct.
+      bar: { stroke: css("--surface-1"), strokeWidth: 2 },
+      range: { category: [<% categorical %>].map((c) => isDark() ? data.dark[c] : c) },
+    };
+  }
+
+  function themed(spec) {
+    const s = JSON.parse(JSON.stringify(spec));
+    delete s.usermeta; delete s.$schema;
+    const color = s.encoding && s.encoding.color;
+    if (color && color.scale && color.scale.range && isDark())
+      color.scale.range = color.scale.range.map((c) => data.dark[c] || c);
+    // Single series: a 4px rounded data-end; stacked segments stay square.
+    const mark = typeof s.mark === "string" ? { type: s.mark } : s.mark;
+    if (!color) s.mark = Object.assign({}, mark, { cornerRadiusEnd: 4 });
+    return s;
+  }
+
+  const views = new Map();
+  function draw(chart) {
+    const el = document.getElementById(chart.id);
+    if (!el || el.offsetParent === null || typeof vegaEmbed === "undefined") {
+      if (el && typeof vegaEmbed === "undefined")
+        el.textContent = "Charts need the Vega scripts from cdn.jsdelivr.net; the data is under Show data.";
+      return;
+    }
+    const spec = Object.assign(themed(chart.spec), {
+      data: { values: chart.rows },
+      width: "container", height: "container", autosize: { type: "fit", contains: "padding" },
+      config: theme(),
+    });
+    vegaEmbed(el, spec, { actions: false, renderer: "svg" })
+      .then((r) => { views.get(chart.id)?.finalize(); views.set(chart.id, r); })
+      .catch((e) => { el.textContent = "Chart failed: " + e.message; });
+  }
+  const drawVisible = () => data.charts.forEach(draw);
+
+  document.querySelectorAll("[role=tab]").forEach((tab) => tab.addEventListener("click", () => {
+    document.querySelectorAll("[role=tab]").forEach((t) =>
+      t.setAttribute("aria-selected", String(t === tab)));
+    document.querySelectorAll("[role=tabpanel]").forEach((p) =>
+      p.hidden = p.dataset.panel !== tab.dataset.tab);
+    drawVisible();
+  }));
+  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", drawVisible);
+  drawVisible();
+})();
+</script>
+</body>
+</html>

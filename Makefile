@@ -151,6 +151,43 @@ console-status: ## Show the console service status
 console-service-logs: ## Tail the console service logs
 	snow sql -c $(CONN) -q "SELECT SYSTEM\$$GET_SERVICE_LOGS('$(CONSOLE_SERVICE)', 0, 'console', 200);"
 
+# --- infra_monitor v2 --------------------------------------------------------
+# A Snowsight dashboard over self-adapting views, rendered from
+# infra_monitor/v2/monitor.yml. Separate from the agent: nothing in src/ imports
+# it and it is not in either image. No target here needs a connection except
+# monitor-sql and monitor-status.
+
+MONITOR     := infra_monitor/v2
+MONITOR_FQN = $(shell cd $(MONITOR) && uv run python -c "from imon.build import Paths; from imon.config import load; print(load(Paths.default().config).values['monitor.fqn'])")
+
+.PHONY: monitor-render
+monitor-render: ## Render infra_monitor/v2/monitor.yml + catalog -> infra_monitor/v2/build/
+	cd $(MONITOR) && uv run python -m imon render
+
+.PHONY: monitor-verify
+monitor-verify: ## Render, check the output, and print what the monitor will build
+	cd $(MONITOR) && uv run python -m imon verify
+
+.PHONY: monitor-check
+monitor-check: ## Lint + test infra_monitor v2 (no connection needed)
+	uv run ruff check $(MONITOR)
+	uv run pytest -q $(MONITOR)/tests
+
+.PHONY: monitor-sql
+monitor-sql: monitor-verify ## Apply the monitor's SQL in order, as the connection's role
+	@for f in $(MONITOR)/build/sql/*.sql; do \
+		echo "==> $$f"; \
+		snow sql -c $(CONN) -f "$$f" || exit 1; \
+	done
+
+.PHONY: monitor-preview
+monitor-preview: ## Snapshot the live monitor views into infra_monitor/v2/build/preview.html and open it
+	cd $(MONITOR) && uv run python -m imon preview -c $(CONN) --open
+
+.PHONY: monitor-status
+monitor-status: ## Show each monitor view's source, window, and the grant that would upgrade it
+	snow sql -c $(CONN) -q "SELECT VIEW_NAME, SOURCE_USED, WINDOW_DAYS, IS_DEGRADED, TO_UPGRADE FROM $(MONITOR_FQN).V_BUILD_STATUS ORDER BY IS_DEGRADED DESC, VIEW_NAME;"
+
 # --- Snowflake App Runtime (blocked upstream; see console/README.md) --------
 
 .PHONY: console-deploy
