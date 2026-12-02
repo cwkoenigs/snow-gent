@@ -1,0 +1,842 @@
+{
+  "version": 2,
+  "title": "Snowflake Infrastructure Monitor",
+  "datasources": {
+    "ds-kpi-objects": {
+      "type": "sql",
+      "sql": "SELECT VALUE\nFROM (SELECT\n    1 AS N,\n    'Monitored objects (excl. system)' AS METRIC,\n    COUNT(*) AS VALUE\nFROM INFRA_MONITOR.CORE.V_OBJECT_INVENTORY\nWHERE\n    FUNCTIONAL_LAYER <> '0-SYSTEM'\nUNION ALL\nSELECT\n    2,\n    'Warehouse credits (30d)',\n    ROUND(SUM(CREDITS), 0)\nFROM INFRA_MONITOR.CORE.V_WAREHOUSE_CREDITS_DAILY\nWHERE\n    DAY >= DATEADD(day, -30, CURRENT_DATE())\nUNION ALL\nSELECT\n    3,\n    'Task failures (7d)',\n    COALESCE(SUM(FAILURES), 0)\nFROM INFRA_MONITOR.CORE.V_TASK_RUNS_7D\nUNION ALL\nSELECT\n    4,\n    'Admin users without MFA',\n    COUNT(*)\nFROM INFRA_MONITOR.CORE.V_USERS\nWHERE\n    ADMIN_ROLES IS NOT NULL\n    AND NOT COALESCE(HAS_MFA, FALSE)\n    AND NOT COALESCE(DISABLED, FALSE)\nORDER BY\n    N)\nWHERE\n    N = 1",
+      "columns": [
+        {
+          "name": "VALUE",
+          "type": "NUMBER"
+        }
+      ]
+    },
+    "ds-kpi-credits": {
+      "type": "sql",
+      "sql": "SELECT VALUE\nFROM (SELECT\n    1 AS N,\n    'Monitored objects (excl. system)' AS METRIC,\n    COUNT(*) AS VALUE\nFROM INFRA_MONITOR.CORE.V_OBJECT_INVENTORY\nWHERE\n    FUNCTIONAL_LAYER <> '0-SYSTEM'\nUNION ALL\nSELECT\n    2,\n    'Warehouse credits (30d)',\n    ROUND(SUM(CREDITS), 0)\nFROM INFRA_MONITOR.CORE.V_WAREHOUSE_CREDITS_DAILY\nWHERE\n    DAY >= DATEADD(day, -30, CURRENT_DATE())\nUNION ALL\nSELECT\n    3,\n    'Task failures (7d)',\n    COALESCE(SUM(FAILURES), 0)\nFROM INFRA_MONITOR.CORE.V_TASK_RUNS_7D\nUNION ALL\nSELECT\n    4,\n    'Admin users without MFA',\n    COUNT(*)\nFROM INFRA_MONITOR.CORE.V_USERS\nWHERE\n    ADMIN_ROLES IS NOT NULL\n    AND NOT COALESCE(HAS_MFA, FALSE)\n    AND NOT COALESCE(DISABLED, FALSE)\nORDER BY\n    N)\nWHERE\n    N = 2",
+      "columns": [
+        {
+          "name": "VALUE",
+          "type": "NUMBER"
+        }
+      ]
+    },
+    "ds-kpi-task-fail": {
+      "type": "sql",
+      "sql": "SELECT VALUE\nFROM (SELECT\n    1 AS N,\n    'Monitored objects (excl. system)' AS METRIC,\n    COUNT(*) AS VALUE\nFROM INFRA_MONITOR.CORE.V_OBJECT_INVENTORY\nWHERE\n    FUNCTIONAL_LAYER <> '0-SYSTEM'\nUNION ALL\nSELECT\n    2,\n    'Warehouse credits (30d)',\n    ROUND(SUM(CREDITS), 0)\nFROM INFRA_MONITOR.CORE.V_WAREHOUSE_CREDITS_DAILY\nWHERE\n    DAY >= DATEADD(day, -30, CURRENT_DATE())\nUNION ALL\nSELECT\n    3,\n    'Task failures (7d)',\n    COALESCE(SUM(FAILURES), 0)\nFROM INFRA_MONITOR.CORE.V_TASK_RUNS_7D\nUNION ALL\nSELECT\n    4,\n    'Admin users without MFA',\n    COUNT(*)\nFROM INFRA_MONITOR.CORE.V_USERS\nWHERE\n    ADMIN_ROLES IS NOT NULL\n    AND NOT COALESCE(HAS_MFA, FALSE)\n    AND NOT COALESCE(DISABLED, FALSE)\nORDER BY\n    N)\nWHERE\n    N = 3",
+      "columns": [
+        {
+          "name": "VALUE",
+          "type": "NUMBER"
+        }
+      ]
+    },
+    "ds-kpi-nomfa": {
+      "type": "sql",
+      "sql": "SELECT VALUE\nFROM (SELECT\n    1 AS N,\n    'Monitored objects (excl. system)' AS METRIC,\n    COUNT(*) AS VALUE\nFROM INFRA_MONITOR.CORE.V_OBJECT_INVENTORY\nWHERE\n    FUNCTIONAL_LAYER <> '0-SYSTEM'\nUNION ALL\nSELECT\n    2,\n    'Warehouse credits (30d)',\n    ROUND(SUM(CREDITS), 0)\nFROM INFRA_MONITOR.CORE.V_WAREHOUSE_CREDITS_DAILY\nWHERE\n    DAY >= DATEADD(day, -30, CURRENT_DATE())\nUNION ALL\nSELECT\n    3,\n    'Task failures (7d)',\n    COALESCE(SUM(FAILURES), 0)\nFROM INFRA_MONITOR.CORE.V_TASK_RUNS_7D\nUNION ALL\nSELECT\n    4,\n    'Admin users without MFA',\n    COUNT(*)\nFROM INFRA_MONITOR.CORE.V_USERS\nWHERE\n    ADMIN_ROLES IS NOT NULL\n    AND NOT COALESCE(HAS_MFA, FALSE)\n    AND NOT COALESCE(DISABLED, FALSE)\nORDER BY\n    N)\nWHERE\n    N = 4",
+      "columns": [
+        {
+          "name": "VALUE",
+          "type": "NUMBER"
+        }
+      ]
+    },
+    "ds-build-status": {
+      "type": "sql",
+      "sql": "SELECT\n    VIEW_NAME,\n    SOURCE_USED,\n    FALLBACK_REASONS,\n    BUILT_BY_ROLE,\n    BUILT_AT\nFROM INFRA_MONITOR.CORE.V_BUILD_STATUS\nORDER BY\n    VIEW_NAME",
+      "columns": [
+        {
+          "name": "VIEW_NAME",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "SOURCE_USED",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "FALLBACK_REASONS",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "BUILT_BY_ROLE",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "BUILT_AT",
+          "type": "TIMESTAMP_LTZ"
+        }
+      ]
+    },
+    "ds-layer-category": {
+      "type": "sql",
+      "sql": "SELECT\n    FUNCTIONAL_LAYER AS LAYER,\n    OBJECT_CATEGORY AS CATEGORY,\n    COUNT(*) AS OBJECTS\nFROM INFRA_MONITOR.CORE.V_OBJECT_INVENTORY\nWHERE\n    FUNCTIONAL_LAYER <> '0-SYSTEM'\nGROUP BY\n    1,\n    2",
+      "columns": [
+        {
+          "name": "LAYER",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "CATEGORY",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "OBJECTS",
+          "type": "NUMBER"
+        }
+      ]
+    },
+    "ds-freshness": {
+      "type": "sql",
+      "sql": "SELECT\n    FUNCTIONAL_LAYER AS LAYER,\n    FRESHNESS,\n    COUNT(*) AS TABLES\nFROM INFRA_MONITOR.CORE.V_OBJECT_INVENTORY\nWHERE\n    FUNCTIONAL_LAYER <> '0-SYSTEM'\n    AND FRESHNESS <> 'N/A'\nGROUP BY\n    1,\n    2",
+      "columns": [
+        {
+          "name": "LAYER",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "FRESHNESS",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "TABLES",
+          "type": "NUMBER"
+        }
+      ]
+    },
+    "ds-owner-kind": {
+      "type": "sql",
+      "sql": "SELECT\n    OWNER_KIND,\n    COUNT(*) AS OBJECTS\nFROM INFRA_MONITOR.CORE.V_OBJECT_INVENTORY\nWHERE\n    FUNCTIONAL_LAYER <> '0-SYSTEM'\nGROUP BY\n    1",
+      "columns": [
+        {
+          "name": "OWNER_KIND",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "OBJECTS",
+          "type": "NUMBER"
+        }
+      ]
+    },
+    "ds-schema-catalog": {
+      "type": "sql",
+      "sql": "SELECT\n    DATABASE_NAME AS DB,\n    SCHEMA_NAME AS SCH,\n    FUNCTIONAL_LAYER AS LAYER,\n    LISTAGG(DISTINCT OWNER_ROLE, ', ') AS OWNERS,\n    COUNT(*) AS OBJECTS,\n    ROUND(SUM(BYTES) / POWER(1024, 3), 2) AS GB,\n    MAX(LAST_ALTERED) AS LAST_CHANGE\nFROM INFRA_MONITOR.CORE.V_OBJECT_INVENTORY\nWHERE\n    FUNCTIONAL_LAYER <> '0-SYSTEM'\nGROUP BY\n    1,\n    2,\n    3\nORDER BY\n    LAYER,\n    DB,\n    SCH",
+      "columns": [
+        {
+          "name": "DB",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "SCH",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "LAYER",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "OWNERS",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "OBJECTS",
+          "type": "NUMBER"
+        },
+        {
+          "name": "GB",
+          "type": "NUMBER"
+        },
+        {
+          "name": "LAST_CHANGE",
+          "type": "TIMESTAMP_LTZ"
+        }
+      ]
+    },
+    "ds-task-runs": {
+      "type": "sql",
+      "sql": "SELECT\n    TASK_FQN,\n    RUNS,\n    FAILURES,\n    LAST_STATE,\n    LAST_RUN,\n    LAST_ERROR\nFROM INFRA_MONITOR.CORE.V_TASK_RUNS_7D\nORDER BY\n    FAILURES DESC,\n    RUNS DESC",
+      "columns": [
+        {
+          "name": "TASK_FQN",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "RUNS",
+          "type": "NUMBER"
+        },
+        {
+          "name": "FAILURES",
+          "type": "NUMBER"
+        },
+        {
+          "name": "LAST_STATE",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "LAST_RUN",
+          "type": "TIMESTAMP_LTZ"
+        },
+        {
+          "name": "LAST_ERROR",
+          "type": "VARCHAR"
+        }
+      ]
+    },
+    "ds-query-health": {
+      "type": "sql",
+      "sql": "SELECT\n    DAY,\n    SUM(QUERIES) AS QUERIES,\n    SUM(FAILED) AS FAILED\nFROM INFRA_MONITOR.CORE.V_QUERY_HEALTH_DAILY\nGROUP BY\n    DAY",
+      "columns": [
+        {
+          "name": "DAY",
+          "type": "DATE"
+        },
+        {
+          "name": "QUERIES",
+          "type": "NUMBER"
+        },
+        {
+          "name": "FAILED",
+          "type": "NUMBER"
+        }
+      ]
+    },
+    "ds-stale-tables": {
+      "type": "sql",
+      "sql": "SELECT\n    OBJECT_FQN,\n    FUNCTIONAL_LAYER AS LAYER,\n    OWNER_ROLE,\n    DAYS_SINCE_CHANGE AS DAYS_IDLE,\n    ROW_COUNT AS ROWS_N\nFROM INFRA_MONITOR.CORE.V_OBJECT_INVENTORY\nWHERE\n    FUNCTIONAL_LAYER <> '0-SYSTEM'\n    AND FRESHNESS = '4-STALE (>30d)'\n    AND FUNCTIONAL_LAYER IN ('1-RAW', '2-STAGING', '3-CURATED', '4-CONSUMPTION')\nORDER BY\n    DAYS_IDLE DESC\nLIMIT 100",
+      "columns": [
+        {
+          "name": "OBJECT_FQN",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "LAYER",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "OWNER_ROLE",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "DAYS_IDLE",
+          "type": "NUMBER"
+        },
+        {
+          "name": "ROWS_N",
+          "type": "NUMBER"
+        }
+      ]
+    },
+    "ds-credits-daily": {
+      "type": "sql",
+      "sql": "SELECT\n    DAY,\n    WAREHOUSE_NAME AS WAREHOUSE,\n    CREDITS\nFROM INFRA_MONITOR.CORE.V_WAREHOUSE_CREDITS_DAILY\nWHERE\n    DAY >= DATEADD(day, -30, CURRENT_DATE())",
+      "columns": [
+        {
+          "name": "DAY",
+          "type": "DATE"
+        },
+        {
+          "name": "WAREHOUSE",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "CREDITS",
+          "type": "NUMBER"
+        }
+      ]
+    },
+    "ds-storage-db": {
+      "type": "sql",
+      "sql": "SELECT\n    DATABASE_NAME AS DB,\n    ROUND(ACTIVE_BYTES / POWER(1024, 3), 3) AS ACTIVE_GB,\n    ROUND(TIME_TRAVEL_BYTES / POWER(1024, 3), 3) AS TT_GB,\n    ROUND(FAILSAFE_BYTES / POWER(1024, 3), 3) AS FAILSAFE_GB\nFROM INFRA_MONITOR.CORE.V_STORAGE_BY_DATABASE\nORDER BY\n    ACTIVE_GB DESC",
+      "columns": [
+        {
+          "name": "DB",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "ACTIVE_GB",
+          "type": "NUMBER"
+        },
+        {
+          "name": "TT_GB",
+          "type": "NUMBER"
+        },
+        {
+          "name": "FAILSAFE_GB",
+          "type": "NUMBER"
+        }
+      ]
+    },
+    "ds-unused": {
+      "type": "sql",
+      "sql": "SELECT\n    i.OBJECT_FQN,\n    i.FUNCTIONAL_LAYER AS LAYER,\n    i.OWNER_ROLE,\n    ROUND(i.BYTES / POWER(1024, 2), 1) AS MB,\n    COALESCE(u.READS, 0) AS READS_30D,\n    u.LAST_ACCESS\nFROM INFRA_MONITOR.CORE.V_OBJECT_INVENTORY i\nLEFT JOIN INFRA_MONITOR.CORE.V_OBJECT_USAGE_30D u\n    ON UPPER(u.OBJECT_FQN) = UPPER(i.OBJECT_FQN)\nWHERE\n    i.FUNCTIONAL_LAYER <> '0-SYSTEM'\n    AND i.OBJECT_CATEGORY = 'Storage'\n    AND COALESCE(u.READS, 0) = 0\nORDER BY\n    MB DESC NULLS LAST\nLIMIT 100",
+      "columns": [
+        {
+          "name": "OBJECT_FQN",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "LAYER",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "OWNER_ROLE",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "MB",
+          "type": "NUMBER"
+        },
+        {
+          "name": "READS_30D",
+          "type": "NUMBER"
+        },
+        {
+          "name": "LAST_ACCESS",
+          "type": "TIMESTAMP_LTZ"
+        }
+      ]
+    },
+    "ds-users": {
+      "type": "sql",
+      "sql": "SELECT\n    USER_NAME,\n    USER_TYPE,\n    ADMIN_ROLES,\n    HAS_MFA,\n    HAS_PASSWORD,\n    LAST_SUCCESS_LOGIN AS LAST_LOGIN,\n    CASE\n        WHEN ADMIN_ROLES IS NOT NULL AND NOT COALESCE(HAS_MFA, FALSE) THEN 'Admin without MFA'\n        WHEN USER_TYPE IN ('SERVICE', 'LEGACY_SERVICE') AND HAS_PASSWORD THEN 'Service user with password'\n        WHEN LAST_SUCCESS_LOGIN IS NULL OR LAST_SUCCESS_LOGIN < DATEADD(day, -90, CURRENT_TIMESTAMP()) THEN 'Dormant 90d+'\n        ELSE 'OK'\n    END AS RISK\nFROM INFRA_MONITOR.CORE.V_USERS\nWHERE\n    NOT COALESCE(DISABLED, FALSE)\nORDER BY\n    RISK = 'OK',\n    RISK,\n    USER_NAME",
+      "columns": [
+        {
+          "name": "USER_NAME",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "USER_TYPE",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "ADMIN_ROLES",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "HAS_MFA",
+          "type": "BOOLEAN"
+        },
+        {
+          "name": "HAS_PASSWORD",
+          "type": "BOOLEAN"
+        },
+        {
+          "name": "LAST_LOGIN",
+          "type": "TIMESTAMP_LTZ"
+        },
+        {
+          "name": "RISK",
+          "type": "VARCHAR"
+        }
+      ]
+    },
+    "ds-roles": {
+      "type": "sql",
+      "sql": "SELECT\n    ROLE_NAME,\n    IS_ADMIN_ROLE,\n    USERS,\n    OWNED_OBJECTS,\n    PRIVILEGES,\n    INHERITED_ROLES\nFROM INFRA_MONITOR.CORE.V_ROLE_GRANTS\nORDER BY\n    OWNED_OBJECTS DESC",
+      "columns": [
+        {
+          "name": "ROLE_NAME",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "IS_ADMIN_ROLE",
+          "type": "BOOLEAN"
+        },
+        {
+          "name": "USERS",
+          "type": "NUMBER"
+        },
+        {
+          "name": "OWNED_OBJECTS",
+          "type": "NUMBER"
+        },
+        {
+          "name": "PRIVILEGES",
+          "type": "NUMBER"
+        },
+        {
+          "name": "INHERITED_ROLES",
+          "type": "NUMBER"
+        }
+      ]
+    }
+  },
+  "layout": {
+    "overview": {
+      "positions": {
+        "kpi-objects": {
+          "x": 0,
+          "y": 0,
+          "w": 3,
+          "h": 2
+        },
+        "kpi-credits": {
+          "x": 3,
+          "y": 0,
+          "w": 3,
+          "h": 2
+        },
+        "kpi-task-fail": {
+          "x": 6,
+          "y": 0,
+          "w": 3,
+          "h": 2
+        },
+        "kpi-nomfa": {
+          "x": 9,
+          "y": 0,
+          "w": 3,
+          "h": 2
+        },
+        "layer-category": {
+          "x": 0,
+          "y": 2,
+          "w": 7,
+          "h": 4
+        },
+        "build-status": {
+          "x": 7,
+          "y": 2,
+          "w": 5,
+          "h": 4
+        }
+      },
+      "meta": {
+        "default": true
+      }
+    },
+    "inventory": {
+      "positions": {
+        "owner-kind": {
+          "x": 0,
+          "y": 0,
+          "w": 4,
+          "h": 4
+        },
+        "layer-category-2": {
+          "x": 4,
+          "y": 0,
+          "w": 8,
+          "h": 4
+        },
+        "schema-catalog": {
+          "x": 0,
+          "y": 4,
+          "w": 12,
+          "h": 5
+        }
+      }
+    },
+    "health": {
+      "positions": {
+        "freshness": {
+          "x": 0,
+          "y": 0,
+          "w": 6,
+          "h": 4
+        },
+        "query-health": {
+          "x": 6,
+          "y": 0,
+          "w": 6,
+          "h": 4
+        },
+        "task-runs": {
+          "x": 0,
+          "y": 4,
+          "w": 12,
+          "h": 4
+        },
+        "stale-tables": {
+          "x": 0,
+          "y": 8,
+          "w": 12,
+          "h": 4
+        }
+      }
+    },
+    "cost": {
+      "positions": {
+        "credits-daily": {
+          "x": 0,
+          "y": 0,
+          "w": 7,
+          "h": 4
+        },
+        "storage-db": {
+          "x": 7,
+          "y": 0,
+          "w": 5,
+          "h": 4
+        },
+        "unused": {
+          "x": 0,
+          "y": 4,
+          "w": 12,
+          "h": 5
+        }
+      }
+    },
+    "security": {
+      "positions": {
+        "users": {
+          "x": 0,
+          "y": 0,
+          "w": 12,
+          "h": 5
+        },
+        "roles": {
+          "x": 0,
+          "y": 5,
+          "w": 12,
+          "h": 5
+        }
+      }
+    }
+  },
+  "tabs": [
+    {
+      "tab_id": "overview",
+      "title": "Overview",
+      "tiles": [
+        {
+          "tile_id": "kpi-objects",
+          "type": "table",
+          "title": "Monitored objects",
+          "datasources": [
+            "ds-kpi-objects"
+          ],
+          "spec": {
+            "columns": [
+              {
+                "field": "VALUE",
+                "format": {
+                  "number": {
+                    "precision": 0,
+                    "thousands_sep": true
+                  }
+                }
+              }
+            ]
+          }
+        },
+        {
+          "tile_id": "kpi-credits",
+          "type": "table",
+          "title": "Warehouse credits (30d)",
+          "datasources": [
+            "ds-kpi-credits"
+          ],
+          "spec": {
+            "columns": [
+              {
+                "field": "VALUE",
+                "format": {
+                  "number": {
+                    "precision": 0,
+                    "thousands_sep": true
+                  }
+                }
+              }
+            ]
+          }
+        },
+        {
+          "tile_id": "kpi-task-fail",
+          "type": "table",
+          "title": "Task failures (7d)",
+          "datasources": [
+            "ds-kpi-task-fail"
+          ],
+          "spec": {
+            "columns": [
+              {
+                "field": "VALUE",
+                "format": {
+                  "number": {
+                    "precision": 0,
+                    "thousands_sep": true
+                  }
+                }
+              }
+            ]
+          }
+        },
+        {
+          "tile_id": "kpi-nomfa",
+          "type": "table",
+          "title": "Admin users without MFA",
+          "datasources": [
+            "ds-kpi-nomfa"
+          ],
+          "spec": {
+            "columns": [
+              {
+                "field": "VALUE",
+                "format": {
+                  "number": {
+                    "precision": 0,
+                    "thousands_sep": true
+                  }
+                }
+              }
+            ]
+          }
+        },
+        {
+          "tile_id": "layer-category",
+          "type": "chart",
+          "title": "Objects by functional layer and category",
+          "datasources": [
+            "ds-layer-category"
+          ],
+          "spec": {
+            "mark": "bar",
+            "encoding": {
+              "x": {
+                "field": "LAYER",
+                "type": "nominal",
+                "title": null
+              },
+              "y": {
+                "field": "OBJECTS",
+                "type": "quantitative",
+                "aggregate": "sum",
+                "title": "Objects"
+              },
+              "color": {
+                "field": "CATEGORY",
+                "type": "nominal"
+              }
+            }
+          }
+        },
+        {
+          "tile_id": "build-status",
+          "type": "table",
+          "title": "Monitor capabilities (source each view resolved to)",
+          "datasources": [
+            "ds-build-status"
+          ],
+          "description": "Re-run CALL INFRA_MONITOR.CORE.SETUP() after role/grant changes. STUB means this role cannot see that data."
+        }
+      ]
+    },
+    {
+      "tab_id": "inventory",
+      "title": "Inventory & Ownership",
+      "tiles": [
+        {
+          "tile_id": "owner-kind",
+          "type": "chart",
+          "title": "Objects by owner kind",
+          "datasources": [
+            "ds-owner-kind"
+          ],
+          "spec": {
+            "mark": {
+              "type": "arc"
+            },
+            "encoding": {
+              "theta": {
+                "field": "OBJECTS",
+                "type": "quantitative"
+              },
+              "color": {
+                "field": "OWNER_KIND",
+                "type": "nominal"
+              }
+            },
+            "usermeta": {
+              "snowflake": {
+                "chartConfig": {
+                  "innerRadius": 0
+                }
+              }
+            }
+          }
+        },
+        {
+          "tile_id": "layer-category-2",
+          "type": "chart",
+          "title": "Category mix per layer",
+          "datasources": [
+            "ds-layer-category"
+          ],
+          "spec": {
+            "mark": "bar",
+            "encoding": {
+              "x": {
+                "field": "CATEGORY",
+                "type": "nominal",
+                "title": null
+              },
+              "y": {
+                "field": "OBJECTS",
+                "type": "quantitative",
+                "aggregate": "sum",
+                "title": "Objects"
+              },
+              "color": {
+                "field": "LAYER",
+                "type": "nominal"
+              }
+            }
+          }
+        },
+        {
+          "tile_id": "schema-catalog",
+          "type": "table",
+          "title": "Schema catalog (taxonomy)",
+          "datasources": [
+            "ds-schema-catalog"
+          ],
+          "description": "Layer comes from LAYER_RULES regexes; 9-UNCLASSIFIED rows need a rule."
+        }
+      ]
+    },
+    {
+      "tab_id": "health",
+      "title": "Health",
+      "tiles": [
+        {
+          "tile_id": "freshness",
+          "type": "chart",
+          "title": "Table freshness by layer",
+          "datasources": [
+            "ds-freshness"
+          ],
+          "spec": {
+            "mark": "bar",
+            "encoding": {
+              "x": {
+                "field": "LAYER",
+                "type": "nominal",
+                "title": null
+              },
+              "y": {
+                "field": "TABLES",
+                "type": "quantitative",
+                "aggregate": "sum",
+                "title": "Tables"
+              },
+              "color": {
+                "field": "FRESHNESS",
+                "type": "nominal"
+              }
+            }
+          }
+        },
+        {
+          "tile_id": "query-health",
+          "type": "chart",
+          "title": "Daily failed queries (30d)",
+          "datasources": [
+            "ds-query-health"
+          ],
+          "spec": {
+            "mark": "bar",
+            "encoding": {
+              "x": {
+                "field": "DAY",
+                "type": "temporal"
+              },
+              "y": {
+                "field": "FAILED",
+                "type": "quantitative",
+                "title": "Failed queries"
+              }
+            }
+          }
+        },
+        {
+          "tile_id": "task-runs",
+          "type": "table",
+          "title": "Task runs (7d)",
+          "datasources": [
+            "ds-task-runs"
+          ]
+        },
+        {
+          "tile_id": "stale-tables",
+          "type": "table",
+          "title": "Stale pipeline tables (>30d unchanged)",
+          "datasources": [
+            "ds-stale-tables"
+          ]
+        }
+      ]
+    },
+    {
+      "tab_id": "cost",
+      "title": "Usage & Cost",
+      "tiles": [
+        {
+          "tile_id": "credits-daily",
+          "type": "chart",
+          "title": "Daily credits by warehouse (30d)",
+          "datasources": [
+            "ds-credits-daily"
+          ],
+          "spec": {
+            "mark": "bar",
+            "encoding": {
+              "x": {
+                "field": "DAY",
+                "type": "temporal"
+              },
+              "y": {
+                "field": "CREDITS",
+                "type": "quantitative",
+                "aggregate": "sum"
+              },
+              "color": {
+                "field": "WAREHOUSE",
+                "type": "nominal"
+              }
+            }
+          }
+        },
+        {
+          "tile_id": "storage-db",
+          "type": "table",
+          "title": "Storage by database (GB)",
+          "datasources": [
+            "ds-storage-db"
+          ]
+        },
+        {
+          "tile_id": "unused",
+          "type": "table",
+          "title": "Tables with no reads in 30 days (cleanup candidates)",
+          "datasources": [
+            "ds-unused"
+          ],
+          "description": "Based on ACCESS_HISTORY; empty if this role cannot read it."
+        }
+      ]
+    },
+    {
+      "tab_id": "security",
+      "title": "Security",
+      "tiles": [
+        {
+          "tile_id": "users",
+          "type": "table",
+          "title": "Users and risk flags",
+          "datasources": [
+            "ds-users"
+          ]
+        },
+        {
+          "tile_id": "roles",
+          "type": "table",
+          "title": "Roles: reach and ownership",
+          "datasources": [
+            "ds-roles"
+          ]
+        }
+      ]
+    }
+  ]
+}

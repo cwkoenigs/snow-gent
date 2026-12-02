@@ -1,0 +1,9 @@
+{
+  "tile_id": "build-status",
+  "type": "table",
+  "title": "Monitor capabilities (source each view resolved to)",
+  "datasources": [
+    "ds-build-status"
+  ],
+  "description": "Re-run CALL INFRA_MONITOR.CORE.SETUP() after role/grant changes. STUB means this role cannot see that data."
+}

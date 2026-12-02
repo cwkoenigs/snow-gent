@@ -1,0 +1,31 @@
+{
+  "tile_id": "kpi-nomfa",
+  "type": "chart",
+  "title": "Admin users without MFA",
+  "datasources": [
+    "ds-kpi-nomfa"
+  ],
+  "spec": {
+    "$schema": "https://vega.github.io/schema/vega-lite/v5.json",
+    "data": {
+      "name": "values"
+    },
+    "usermeta": {
+      "snowflake": {
+        "chartType": "scorecard",
+        "scorecardConfig": {
+          "currentColumn": "CURRENT_VALUE",
+          "labelField": "",
+          "format": "decimal",
+          "decimals": 0,
+          "abbreviate": true,
+          "deltaColorMode": "decreasesBetter",
+          "comparisonMode": "manual",
+          "comparisonEnabled": false,
+          "sparklineEnabled": false,
+          "labelEnabled": false
+        }
+      }
+    }
+  }
+}
