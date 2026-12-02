@@ -21,7 +21,23 @@ make monitor-check                # lint + tests; no connection needed
 make monitor-preview CONN=<conn>  # run every tile's SQL, write build/preview.html, open it
 ```
 
-Then load `build/infra_monitor.dash` into Snowsight.
+Then put `build/infra_monitor.dash` in your Snowsight workspace and open it from
+Projects » Workspaces (from the repo root):
+
+```bash
+# USER$.PUBLIC.DEFAULT$ is "My Workspace" of whoever runs this. Snowsight marks
+# each folder with an empty .folder file; create one for a new folder.
+touch /tmp/.folder
+for f in /tmp/.folder "$PWD/infra_monitor/v2/build/infra_monitor.dash"; do
+  snow sql -c <conn> -q "PUT 'file://$f' \
+    'snow://workspace/USER\$.PUBLIC.DEFAULT\$/versions/head/infra_monitor/v2/' \
+    AUTO_COMPRESS=FALSE OVERWRITE=TRUE"
+done
+```
+
+Re-run the dashboard `PUT` after every render; Snowsight does not pick up a
+rendered file by itself. Publishing it as an artifact for others is a
+separate step in Snowsight (Publish artifact).
 
 `monitor-preview` is for looking without leaving the terminal. It runs the
 rendered dashboard's own SQL through `snow sql`, read-only, so a tile that is

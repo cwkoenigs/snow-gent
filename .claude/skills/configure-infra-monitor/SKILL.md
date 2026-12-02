@@ -161,8 +161,12 @@ Snowflake's documentation for that; do not guess. After a grant, re-run
 
 ### 8. The dashboard
 
-Load `infra_monitor/v2/build/infra_monitor.dash` into Snowsight the same way
-v1's was loaded. Anyone reading it needs `SELECT` on the views. The views run
+Put `infra_monitor/v2/build/infra_monitor.dash` into the human's Snowsight
+workspace with `PUT` to `snow://workspace/USER$.PUBLIC.DEFAULT$/versions/head/<folder>/`
+(`AUTO_COMPRESS=FALSE`), exactly as the v2 README shows, then `GET` it back and
+`cmp` it with the local file. Write to a new folder rather than over an existing
+`.dash`: a `.dash-parts/` folder beside one holds Snowsight edits, and which
+copy wins has not been established. Anyone reading it needs `SELECT` on the views. The views run
 with their owner's rights, so a reader sees what the monitoring role sees. Grant
 that deliberately: `V_USERS` and `V_ROLE_GRANTS` are security data.
 
