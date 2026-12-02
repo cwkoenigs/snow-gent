@@ -1,0 +1,224 @@
+/* ---------------------------------------------------------------------------
+   08 — The advisor: what each job touches, what normal looks like, and which
+   warehouse size it should run on.
+
+   RENDERED FROM deployment.yml.
+
+   Everything here is keyed on a QUERY_TAG that the deploy tooling sets on each
+   job's session. The contract is one JSON object:
+
+       {"project": "churn-model", "job": "train", "run_id": "...", "env": "prod"}
+
+   `project`, `job` and `run_id` are required; `env` is optional. Statements
+   without that tag are invisible to the advisor — they are still monitored by
+   the agent, they are just not attributed to a job.
+
+   NOTHING IN THIS FILE, AND NOTHING THE ADVISOR RUNS, CHANGES A WAREHOUSE. It
+   reads SNOWFLAKE.ACCOUNT_USAGE and writes to the tables below.
+--------------------------------------------------------------------------- */
+
+USE ROLE <% agent.role %>;
+USE WAREHOUSE <% agent.warehouse %>;
+USE SCHEMA <% agent.fqn %>;
+
+/* One row per run of one job on one warehouse at one size. This is the log the
+   model is rebuilt from on every pass, so a recommendation can always be
+   reproduced from these rows alone. */
+CREATE TABLE IF NOT EXISTS ADVISOR_JOB_RUNS (
+    PROJECT               STRING        NOT NULL,
+    JOB                   STRING        NOT NULL,
+    ENV                   STRING        NOT NULL DEFAULT '',
+    RUN_ID                STRING        NOT NULL,
+    WAREHOUSE_NAME        STRING        NOT NULL,
+    WAREHOUSE_SIZE        STRING        NOT NULL,
+    STARTED_AT            TIMESTAMP_LTZ,
+    FINISHED_AT           TIMESTAMP_LTZ,
+    QUERIES               NUMBER,
+    FAILED_QUERIES        NUMBER,
+    EXECUTION_SECONDS     FLOAT,          -- summed over statements; excludes queueing
+    QUEUED_SECONDS        FLOAT,
+    BYTES_SCANNED         NUMBER,
+    BYTES_SPILLED_LOCAL   NUMBER,
+    BYTES_SPILLED_REMOTE  NUMBER,
+    INGESTED_AT           TIMESTAMP_NTZ NOT NULL DEFAULT SYSDATE()
+);
+
+/* One row per advisor pass — the advisor's equivalent of AGENT_RUNS. */
+CREATE TABLE IF NOT EXISTS ADVISOR_PASSES (
+    PASS_ID            STRING        NOT NULL,
+    STARTED_AT         TIMESTAMP_NTZ NOT NULL DEFAULT SYSDATE(),
+    FINISHED_AT        TIMESTAMP_NTZ,
+    STATUS             STRING,          -- RUNNING | OK | FAILED
+    RUNS_USED          NUMBER,
+    JOBS_SEEN          NUMBER,
+    RECOMMENDATIONS    NUMBER,
+    CHANGES            NUMBER,          -- of those, how many say "move"
+    EXPERIMENTS        NUMBER,          -- of those, how many suggest a trial
+    NOISE_SIGMA        FLOAT,           -- typical prediction error, in log-seconds
+    ERROR              STRING,
+    CONSTRAINT PK_ADVISOR_PASSES PRIMARY KEY (PASS_ID)
+);
+
+/* What the advisor concluded. STATUS is always LOGGED: nothing reads this
+   table and acts on it. ESTIMATES is JSON text (per-size expected runtime,
+   credits and uncertainty) — a string rather than a VARIANT so rows can be
+   written in one multi-row insert. */
+CREATE TABLE IF NOT EXISTS ADVISOR_RECOMMENDATIONS (
+    PASS_ID              STRING        NOT NULL,
+    PROJECT              STRING        NOT NULL,
+    JOB                  STRING        NOT NULL,
+    ENV                  STRING        NOT NULL DEFAULT '',
+    WAREHOUSE_NAME       STRING        NOT NULL,
+    KIND                 STRING        NOT NULL,   -- KEEP | CHANGE
+    CURRENT_SIZE         STRING,
+    RECOMMENDED_SIZE     STRING,
+    EXPLORE_SIZE         STRING,                   -- a size worth one trial run
+    SAVING_FRACTION      FLOAT,
+    CURRENT_SECONDS      FLOAT,
+    RECOMMENDED_SECONDS  FLOAT,
+    CURRENT_CREDITS      FLOAT,
+    RECOMMENDED_CREDITS  FLOAT,
+    RUNS_OBSERVED        NUMBER,
+    RATIONALE            STRING,
+    ESTIMATES            STRING,
+    STATUS               STRING        NOT NULL DEFAULT 'LOGGED',
+    CREATED_AT           TIMESTAMP_NTZ NOT NULL DEFAULT SYSDATE()
+);
+
+/* The current answer per job: the newest pass only. */
+CREATE OR REPLACE VIEW ADVISOR_LATEST_RECOMMENDATIONS AS
+SELECT
+    PROJECT, JOB, ENV, WAREHOUSE_NAME, KIND, CURRENT_SIZE, RECOMMENDED_SIZE,
+    EXPLORE_SIZE, SAVING_FRACTION, CURRENT_SECONDS, RECOMMENDED_SECONDS,
+    CURRENT_CREDITS, RECOMMENDED_CREDITS, RUNS_OBSERVED, RATIONALE,
+    TRY_PARSE_JSON(ESTIMATES) AS ESTIMATES, PASS_ID, CREATED_AT
+FROM ADVISOR_RECOMMENDATIONS
+QUALIFY ROW_NUMBER() OVER (
+    PARTITION BY PROJECT, JOB, ENV, WAREHOUSE_NAME ORDER BY CREATED_AT DESC
+) = 1;
+
+/* What normal looks like for each job at each size it has run on. No model
+   involved — these are the plain statistics the learner starts from, and the
+   first place to look when a recommendation seems wrong. */
+CREATE OR REPLACE VIEW ADVISOR_JOB_BASELINES AS
+SELECT
+    PROJECT, JOB, ENV, WAREHOUSE_NAME, WAREHOUSE_SIZE,
+    COUNT(*)                                             AS RUNS,
+    COUNT_IF(FAILED_QUERIES > 0)                         AS RUNS_WITH_FAILURES,
+    MEDIAN(EXECUTION_SECONDS)                            AS MEDIAN_SECONDS,
+    APPROX_PERCENTILE(EXECUTION_SECONDS, 0.9)            AS P90_SECONDS,
+    MEDIAN(BYTES_SCANNED) / POWER(1024, 3)               AS MEDIAN_GB_SCANNED,
+    AVG(IFF(BYTES_SPILLED_REMOTE > 0, 1, 0))             AS SHARE_SPILLING_REMOTE,
+    AVG(DIV0(QUEUED_SECONDS, QUEUED_SECONDS + EXECUTION_SECONDS)) AS SHARE_OF_TIME_QUEUED,
+    /* Credits per hour double with each size step. An estimate of compute
+       attributable to the job, not a bill: it ignores idle time and sharing. */
+    MEDIAN(EXECUTION_SECONDS) / 3600 * POWER(2, DECODE(
+        UPPER(REPLACE(WAREHOUSE_SIZE, '-', '')),
+        'XSMALL', 0, 'SMALL', 1, 'MEDIUM', 2, 'LARGE', 3, 'XLARGE', 4,
+        '2XLARGE', 5, '3XLARGE', 6, '4XLARGE', 7, '5XLARGE', 8, '6XLARGE', 9
+    ))                                                   AS EST_CREDITS_PER_RUN,
+    MIN(STARTED_AT)                                      AS FIRST_RUN_AT,
+    MAX(FINISHED_AT)                                     AS LAST_RUN_AT
+FROM ADVISOR_JOB_RUNS
+GROUP BY PROJECT, JOB, ENV, WAREHOUSE_NAME, WAREHOUSE_SIZE;
+
+/* The map: every object each project's jobs read or wrote in the last 30
+   days, and every warehouse they ran on. Built from ACCESS_HISTORY, which
+   requires Enterprise Edition; on Standard it exists and is empty, so this
+   view returns only the warehouse rows.
+
+   A view, not a table: it is always current and costs nothing until queried.
+   On a large account it scans a month of history, so filter by PROJECT. */
+CREATE OR REPLACE VIEW ADVISOR_PROJECT_FOOTPRINT AS
+WITH tagged AS (
+    SELECT QUERY_ID, START_TIME, WAREHOUSE_NAME, TRY_PARSE_JSON(QUERY_TAG) AS TAG
+    FROM SNOWFLAKE.ACCOUNT_USAGE.QUERY_HISTORY
+    WHERE START_TIME > DATEADD('day', -30, CURRENT_TIMESTAMP())
+      AND LEFT(QUERY_TAG, 1) = '{'
+),
+jobs AS (
+    SELECT QUERY_ID, START_TIME, WAREHOUSE_NAME,
+           TAG:project::STRING AS PROJECT, TAG:job::STRING AS JOB,
+           COALESCE(TAG:env::STRING, '') AS ENV
+    FROM tagged
+    WHERE TAG:project IS NOT NULL AND TAG:job IS NOT NULL
+),
+touched AS (
+    SELECT j.PROJECT, j.JOB, j.ENV, j.QUERY_ID, j.START_TIME,
+           o.VALUE:objectDomain::STRING AS OBJECT_DOMAIN,
+           o.VALUE:objectName::STRING   AS OBJECT_NAME,
+           'READ'                       AS DIRECTION
+    FROM jobs j
+    JOIN SNOWFLAKE.ACCOUNT_USAGE.ACCESS_HISTORY a ON a.QUERY_ID = j.QUERY_ID,
+         LATERAL FLATTEN(INPUT => a.BASE_OBJECTS_ACCESSED) o
+    WHERE a.QUERY_START_TIME > DATEADD('day', -30, CURRENT_TIMESTAMP())
+    UNION ALL
+    SELECT j.PROJECT, j.JOB, j.ENV, j.QUERY_ID, j.START_TIME,
+           o.VALUE:objectDomain::STRING, o.VALUE:objectName::STRING, 'WRITE'
+    FROM jobs j
+    JOIN SNOWFLAKE.ACCOUNT_USAGE.ACCESS_HISTORY a ON a.QUERY_ID = j.QUERY_ID,
+         LATERAL FLATTEN(INPUT => a.OBJECTS_MODIFIED) o
+    WHERE a.QUERY_START_TIME > DATEADD('day', -30, CURRENT_TIMESTAMP())
+    UNION ALL
+    SELECT PROJECT, JOB, ENV, QUERY_ID, START_TIME, 'Warehouse', WAREHOUSE_NAME, 'USE'
+    FROM jobs
+    WHERE WAREHOUSE_NAME IS NOT NULL
+)
+SELECT
+    PROJECT, JOB, ENV, OBJECT_DOMAIN, OBJECT_NAME, DIRECTION,
+    COUNT(DISTINCT QUERY_ID) AS QUERIES,
+    MIN(START_TIME)          AS FIRST_SEEN,
+    MAX(START_TIME)          AS LAST_SEEN
+FROM touched
+WHERE OBJECT_NAME IS NOT NULL
+GROUP BY PROJECT, JOB, ENV, OBJECT_DOMAIN, OBJECT_NAME, DIRECTION;
+
+/* A snapshot of the view above, refreshed by each advisor pass. The console
+   reads this rather than the view: the view scans a month of account history,
+   which is a job for a scheduled pass, not for a page load. */
+CREATE TABLE IF NOT EXISTS ADVISOR_FOOTPRINT (
+    PROJECT        STRING,
+    JOB            STRING,
+    ENV            STRING,
+    OBJECT_DOMAIN  STRING,
+    OBJECT_NAME    STRING,
+    DIRECTION      STRING,          -- READ | WRITE | USE
+    QUERIES        NUMBER,
+    FIRST_SEEN     TIMESTAMP_LTZ,
+    LAST_SEEN      TIMESTAMP_LTZ,
+    REFRESHED_AT   TIMESTAMP_NTZ NOT NULL DEFAULT SYSDATE()
+);
+
+/* --- Reading the output -------------------------------------------------- */
+-- What should change, biggest saving first:
+-- SELECT PROJECT, JOB, WAREHOUSE_NAME, CURRENT_SIZE, RECOMMENDED_SIZE,
+--        ROUND(SAVING_FRACTION * 100) AS PCT_BETTER, RATIONALE
+-- FROM ADVISOR_LATEST_RECOMMENDATIONS WHERE KIND = 'CHANGE'
+-- ORDER BY SAVING_FRACTION DESC;
+
+-- Trials worth running. The advisor cannot learn how a job responds to a size
+-- it has never run on; these are the runs that would teach it the most:
+-- SELECT PROJECT, JOB, WAREHOUSE_NAME, CURRENT_SIZE, EXPLORE_SIZE, RATIONALE
+-- FROM ADVISOR_LATEST_RECOMMENDATIONS WHERE EXPLORE_SIZE IS NOT NULL;
+
+-- Everything one project touches:
+-- SELECT * FROM ADVISOR_PROJECT_FOOTPRINT WHERE PROJECT = 'churn-model'
+-- ORDER BY OBJECT_DOMAIN, OBJECT_NAME;
+
+/* Run a pass on a schedule (daily is plenty; ACCOUNT_USAGE lags by up to 45
+   minutes and jobs do not change character hour to hour). */
+-- CREATE OR REPLACE TASK <% project.name %>_ADVISE_TASK
+--   WAREHOUSE = <% agent.warehouse %>
+--   SCHEDULE = 'USING CRON 30 6 * * * America/Chicago'
+-- AS
+--   EXECUTE JOB SERVICE
+--     IN COMPUTE POOL <% compute.pool %>
+--     NAME = <% project.name %>_ADVISE_JOB
+--     FROM SPECIFICATION $$
+-- spec:
+--   containers:
+--     - name: advise
+--       image: <% service.image_path %>
+--       command: ["snow-gent", "advise"]
+-- $$;
+-- ALTER TASK <% project.name %>_ADVISE_TASK RESUME;

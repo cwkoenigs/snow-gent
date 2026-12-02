@@ -163,7 +163,7 @@ That review is not optional ceremony — it is the first round of training data.
 
 ```bash
 make install          # uv venv + dev deps
-make check            # lint + 104 tests + verify templates render
+make check            # lint + tests + verify templates render
 cp .env.example .env  # credentials only; everything else comes from deployment.yml
 make run-once         # one cycle, prints a JSON summary
 make reflect          # the learning pass
@@ -177,6 +177,21 @@ contract — that no token survives unrendered, that the registry path is
 lowercased, and that the embedding model agrees between the DDL and the running
 agent.
 
+## The advisor
+
+A second, separate component in the same package. Where the agent watches for
+failures, the advisor learns what normal looks like: what each project's jobs
+touch, how long they take, and which warehouse size each should run on. It is a
+contextual bandit written from scratch, and it only ever logs recommendations.
+
+It needs one thing from whatever launches your jobs: a `QUERY_TAG` carrying
+`project`, `job` and `run_id`. See [`docs/advisor.md`](docs/advisor.md).
+
+```bash
+make advise-simulate   # watch it learn on a synthetic fleet; no connection needed
+make advise            # read query history, log recommendations
+```
+
 ## The knobs worth thinking about
 
 All of these live under `behavior:` in `deployment.yml`.
@@ -187,7 +202,7 @@ All of these live under `behavior:` in `deployment.yml`.
 | `min_severity_to_alert` | `HIGH` | Raise to `CRITICAL` if the channel is still noisy |
 | `dedupe_window_minutes` | `120` | How long one signature stays quiet after paging |
 | `max_alerts_per_run` | `5` | Blast-radius cap during a broad outage |
-| `lookback_minutes` | `15` | Should exceed the poll interval so nothing is missed |
+| `lookback_minutes` | `15` | Must cover the poll interval; the agent refuses to start if it does not |
 | `cortex.model` | `claude-4-sonnet` | Cortex model availability varies by region |
 
 Change one, run `make render`, and re-apply. `.env` is for credentials only.

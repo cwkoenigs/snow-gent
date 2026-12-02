@@ -109,6 +109,29 @@ def test_degraded_decision_cannot_suppress(runner, group):
     assert outcome == "WATCHED"
 
 
+def test_nan_confidence_cannot_suppress(runner, group):
+    """Belt and braces with `_normalise_decision`: the gate itself must hold
+    even if a NaN reaches it, because `nan < floor` is False."""
+    outcome, reason = runner._enforce(
+        group, decide(severity="NOISE", action="SUPPRESS", confidence=float("nan")), 0, {}
+    )
+    assert outcome == "WATCHED"
+    assert "floor for suppression" in reason
+
+
+def test_cannot_suppress_when_history_is_unavailable(runner, group):
+    """`{}` means "never paged" and permits a mute. A failed lookup is marked
+    so it cannot be read that way."""
+    outcome, reason = runner._enforce(
+        group,
+        decide(severity="NOISE", action="SUPPRESS", confidence=0.99),
+        0,
+        {"unavailable": True},
+    )
+    assert outcome == "WATCHED"
+    assert "refusing to suppress blind" in reason
+
+
 # -- suppression duration ---------------------------------------------------
 
 

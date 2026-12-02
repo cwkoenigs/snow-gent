@@ -55,6 +55,9 @@ class FakeDb:
     def execute(self, sql, params=None):
         self.executed.append((sql, params or {}))
 
+    def executemany(self, sql, rows):
+        self.executed.extend((sql, row) for row in rows)
+
     def scalar(self, sql, params=None):
         return None
 

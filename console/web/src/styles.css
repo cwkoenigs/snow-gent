@@ -566,3 +566,300 @@ table.data tbody tr:hover {
   white-space: nowrap;
   border: 0;
 }
+
+/* ------------------------------------------------------------ navigation */
+
+.tabs {
+  display: inline-flex;
+  gap: 2px;
+  margin-right: auto;
+}
+
+.tabs a {
+  color: var(--text-secondary);
+  text-decoration: none;
+  font-size: 13px;
+  padding: 5px 11px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+}
+
+.tabs a:hover {
+  background: var(--hover-wash);
+  color: var(--text-primary);
+}
+
+.tabs a[aria-current='page'] {
+  color: var(--text-primary);
+  font-weight: 600;
+  background: var(--surface-1);
+  border-color: var(--border);
+}
+
+.filter-row .scope {
+  color: var(--text-muted);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.page-note {
+  color: var(--text-secondary);
+  font-size: 13px;
+  margin: 0 0 16px;
+  max-width: 78ch;
+}
+
+.stack {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+/* ---------------------------------------------------------------- review */
+
+/* A pill is a label first. The dot repeats the severity for a reader who can
+   see it; the word carries it for one who cannot. */
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 2px 9px;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+.pill.plain {
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.pill .dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: none;
+}
+
+.episode-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.episode-head h2 {
+  font-size: 14px;
+  flex: 1 1 320px;
+  min-width: 0;
+}
+
+.meta-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 16px;
+  color: var(--text-muted);
+  font-size: 12px;
+  margin: 8px 0 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.episode-text {
+  margin: 10px 0 0;
+  font-size: 13px;
+  color: var(--text-primary);
+  max-width: 92ch;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.episode-text.muted {
+  color: var(--text-secondary);
+}
+
+.episode-text b {
+  font-weight: 600;
+  margin-right: 6px;
+}
+
+.button-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.primary-button {
+  appearance: none;
+  background: var(--text-primary);
+  color: var(--surface-1);
+  border: 1px solid var(--text-primary);
+  border-radius: 8px;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  padding: 5px 13px;
+  min-height: 30px;
+  cursor: pointer;
+}
+
+.primary-button:disabled,
+.ghost-button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.verdict-confirm {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--gridline);
+}
+
+.verdict-confirm p {
+  margin: 0 0 10px;
+  font-size: 13px;
+  color: var(--text-secondary);
+  max-width: 80ch;
+}
+
+.verdict-confirm p b {
+  color: var(--text-primary);
+}
+
+.verdict-confirm label {
+  display: block;
+  font-size: 12px;
+  color: var(--text-muted);
+  margin-bottom: 4px;
+}
+
+.verdict-confirm input {
+  width: 100%;
+  max-width: 560px;
+  font: inherit;
+  font-size: 13px;
+  color: var(--text-primary);
+  background: var(--page);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 6px 10px;
+}
+
+.verdict-given {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  margin-top: 12px;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+
+.inline-error {
+  margin: 10px 0 0;
+  font-size: 13px;
+  color: var(--status-critical);
+}
+
+/* ------------------------------------------------ lessons and the advisor */
+
+.cell-note {
+  display: block;
+  color: var(--text-muted);
+  font-size: 11.5px;
+  margin-top: 2px;
+  white-space: normal;
+}
+
+table.data tr.retired td {
+  color: var(--text-muted);
+}
+
+.link-button {
+  appearance: none;
+  background: none;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  color: var(--text-primary);
+  font-weight: 600;
+  cursor: pointer;
+  text-align: left;
+}
+
+.link-button:hover {
+  text-decoration: underline;
+}
+
+.link-button[aria-pressed='true'] {
+  text-decoration: underline;
+}
+
+table.data tr.detail td {
+  white-space: normal;
+  background: var(--hover-wash);
+  padding: 4px 12px 14px;
+}
+
+table.data tr.detail:hover {
+  background: none;
+}
+
+table.data.nested {
+  margin-top: 10px;
+  width: auto;
+  min-width: 520px;
+}
+
+table.data.nested td,
+table.data.nested th {
+  padding-right: 24px;
+}
+
+.banner code,
+.page-note code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  background: var(--hover-wash);
+  border-radius: 4px;
+  padding: 1px 5px;
+}
+
+a:focus-visible,
+button:focus-visible,
+input:focus-visible {
+  outline: 2px solid var(--series-1);
+  outline-offset: 2px;
+}
+
+/* A grid item's default minimum width is its content, so one wide table would
+   stretch its card past the viewport instead of scrolling inside it. */
+.grid > *,
+.stack > * {
+  min-width: 0;
+}
+
+@media (max-width: 640px) {
+  .masthead {
+    align-items: center;
+  }
+
+  .tabs {
+    order: 3;
+    flex: 1 1 100%;
+    overflow-x: auto;
+  }
+
+  .grid.split,
+  .grid.charts-3 {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  table.data.nested {
+    min-width: 0;
+  }
+}

@@ -59,6 +59,8 @@ ENV_MAP: dict[str, str] = {
     "SNOW_GENT_MAX_SUPPRESS_HOURS": "behavior.max_suppress_hours",
     "SNOW_GENT_MIN_CONFIDENCE_TO_SUPPRESS": "behavior.min_confidence_to_suppress",
     "SNOW_GENT_DRY_RUN": "behavior.dry_run",
+    "SNOW_GENT_ADVISOR_TIME_VALUE": "advisor.time_value_credits_per_hour",
+    "SNOW_GENT_ADVISOR_MAX_SIZE": "advisor.max_size",
     "SNOW_GENT_HEALTH_PORT": "service.health_port",
 }
 

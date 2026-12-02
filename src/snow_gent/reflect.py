@@ -25,7 +25,7 @@ import json
 import logging
 from typing import Any
 
-from .config import Config
+from .config import Config, clamp
 from .cortex import Cortex
 from .db import Db
 from .memory import Memory
@@ -175,6 +175,16 @@ class Reflector:
             FROM {self.cfg.table("EPISODES")} e
             LEFT JOIN {self.cfg.table("FEEDBACK")} f ON f.EPISODE_ID = e.EPISODE_ID
             WHERE e.CREATED_AT > DATEADD('hour', -%(hours)s, SYSDATE())
+              -- Only decisions the model actually made. A suppressed signature
+              -- writes an episode every cycle without any inference, and a
+              -- failed triage writes a fallback; left in, those flood the
+              -- sample and the model ends up learning from its own mutes and
+              -- its own outages. A human verdict always earns the row a place.
+              AND (
+                    f.VERDICT IS NOT NULL
+                    OR (e.EVIDENCE:suppression IS NULL
+                        AND COALESCE(e.EVIDENCE:degraded::BOOLEAN, FALSE) = FALSE)
+              )
             ORDER BY
                 -- Reviewed episodes first: human-labelled data is worth far
                 -- more than unlabelled volume.
@@ -232,7 +242,9 @@ class Reflector:
             log.exception("distillation failed")
             return {"proposed": 0, "created": 0, "deduplicated": 0, "error": str(exc)}
 
-        proposed = reply.get("lessons") or []
+        proposed = reply.get("lessons")
+        if not isinstance(proposed, list):
+            proposed = []
         log.info("model proposed %d lesson(s): %s", len(proposed), reply.get("reasoning", ""))
 
         created = deduped = rejected = 0
@@ -247,7 +259,7 @@ class Reflector:
                     lesson=str(item.get("lesson", "")),
                     rationale=str(item.get("rationale", "")),
                     source="reflection",
-                    confidence=min(max(float(item.get("confidence", 0.4)), 0.1), 0.8),
+                    confidence=clamp(item.get("confidence", 0.4), 0.1, 0.8, default=0.4),
                 )
             except (ValueError, TypeError) as exc:
                 log.warning("rejected malformed lesson: %s", exc)

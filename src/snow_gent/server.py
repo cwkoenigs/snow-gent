@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import logging
+import signal
 import threading
 import time
 from datetime import UTC, datetime
@@ -94,6 +95,8 @@ def serve(cfg: Config, *, reflect_every_runs: int = 0) -> None:
     """
     state = _State()
     start_health_server(cfg, state)
+    stop = threading.Event()
+    _install_stop_handler(stop)
 
     log.info(
         "snow-gent starting: interval=%ds lookback=%dm sources=%s dry_run=%s",
@@ -102,7 +105,7 @@ def serve(cfg: Config, *, reflect_every_runs: int = 0) -> None:
     if cfg.dry_run:
         log.warning("DRY RUN — decisions will be recorded but no email will be sent")
 
-    while True:
+    while not stop.is_set():
         cycle_started = time.monotonic()
         db: Db | None = None
         try:
@@ -122,8 +125,14 @@ def serve(cfg: Config, *, reflect_every_runs: int = 0) -> None:
                 state.consecutive_failures = 0
 
             if reflect_every_runs and state.total_runs % reflect_every_runs == 0:
-                log.info("running scheduled reflection pass")
-                Reflector(db, cfg).run()
+                # Its own try: a failed learning pass says nothing about
+                # whether monitoring works, and must not mark a cycle that
+                # completed as failed.
+                try:
+                    log.info("running scheduled reflection pass")
+                    Reflector(db, cfg).run()
+                except Exception:  # noqa: BLE001
+                    log.exception("scheduled reflection pass failed")
 
         except Exception:  # noqa: BLE001 - the loop must outlive any single cycle
             log.exception("cycle failed")
@@ -142,4 +151,30 @@ def serve(cfg: Config, *, reflect_every_runs: int = 0) -> None:
                 elapsed, cfg.poll_interval_seconds,
             )
         log.debug("sleeping %.0fs", sleep_for)
-        time.sleep(sleep_for)
+        if stop.wait(sleep_for):
+            break
+
+    log.info("snow-gent stopped")
+
+
+def _install_stop_handler(stop: threading.Event) -> None:
+    """Turn SIGTERM into a clean exit between cycles.
+
+    SPCS stops a container with SIGTERM. Python's default is to die on the
+    spot, which mid-cycle leaves an AGENT_RUNS row stuck at RUNNING forever and
+    an alert possibly sent but never recorded. Setting a flag instead lets the
+    cycle in flight finish its bookkeeping; the loop then exits at the next
+    sleep. (SPCS follows up with SIGKILL after its grace period, so a cycle
+    that is truly stuck still dies — it just is not the normal path.)
+    """
+
+    def handle(signum: int, _frame: Any) -> None:
+        log.info("received signal %d; stopping after the current cycle", signum)
+        stop.set()
+
+    try:
+        signal.signal(signal.SIGTERM, handle)
+    except ValueError:
+        # Not the main thread (tests, or an embedding process). Nothing to
+        # install; the loop simply runs until its process ends.
+        log.debug("not on the main thread; SIGTERM handler not installed")

@@ -20,6 +20,8 @@ make render     # deployment.yml -> build/ (and snowflake.yml at the repo root)
 make run-once   # one cycle against a real account (needs .env for credentials)
 make reflect    # the learning pass (credit assignment, distillation, retirement)
 make doctor     # verify connectivity, grants, Cortex, notification integration
+make advise     # learn job sizing from query history; log recommendations
+make advise-simulate  # check the sizing learner on a synthetic fleet (no connection)
 make sql        # render, then apply build/sql/0*.sql in order
 make build      # docker build --platform linux/amd64
 ```
@@ -30,6 +32,7 @@ The console is a separate app with separate checks:
 make console-install   # uv sync (console/api) + npm install (console/web)
 make console-api       # serve the API on :8787 (reads the same .env as the agent)
 make console-web       # frontend on :5173, proxying /api to :8787
+make console-demo      # serve the UI from synthetic data; no Snowflake connection
 make console-check     # ruff + pytest on the API, tsc on the frontend
 make console-image     # docker build (from the repo root — see below)
 make console-service   # create the console SPCS service (sql/07)
@@ -103,18 +106,43 @@ platform. `test_agent_contract.py` and `test_agent_loop.py` pin this.
 
 **Tool results must be bounded.** `_truncate_rows` in `tools.py` exists because
 one unbounded `SELECT` in a busy window will blow the context and kill the loop
-mid-decision.
+mid-decision. The same goes for what the harness itself feeds in: samples are
+clipped in `collect.py`, and anything written to a VARIANT column goes through
+`bounded_json` — never `json.dumps(x)[:n]`, which cuts mid-token and fails the
+insert.
+
+**The agent does not monitor itself.** Its statements carry `QUERY_TAG` and are
+excluded from the `query_history` collector; its own service's logs are excluded
+from the `event_table` collector. Without that, one failed cycle becomes the
+next cycle's input. Do not "fix" the exclusion to see more errors.
+
+**One group cannot take down a cycle.** `run_once` contains failures per group,
+and everything in `_normalise_decision` and `ToolRegistry.call` is written to
+survive a model that returns the wrong type. Model output is never trusted to
+have the shape the contract asks for. `test_run_loop.py` and
+`test_agent_contract.py` pin it.
+
+**Model-supplied numbers go through `clamp`.** `min(max(float(x), lo), hi)`
+passes NaN straight through, and NaN compares False against every threshold.
 
 ## The operations console (`console/`)
 
-A dashboard over the agent's state tables (`AGENT_RUNS`, `EPISODES`, `ALERTS`,
-`SUPPRESSIONS`). Its invariants:
+The agent's web UI: four pages (Overview, Review, Lessons, Advisor) over the
+agent's and advisor's tables. `make console-demo` serves it from synthetic data
+with no connection. Its invariants:
 
-- **Read-only, structurally.** `console/api/.../conn.py` exposes `query` and
-  nothing else — there is deliberately no `execute` for a route handler to
-  reach for. A console that could mute or alert would be a second, weaker path
-  around `runner.py`'s guardrails. If the console ever needs to write, that is
-  an argued change to `conn.py`, not a quiet addition.
+- **Reads, plus exactly one fixed write.** `ReadOnlyDb` in
+  `console/api/.../conn.py` exposes `query` and nothing else — there is
+  deliberately no `execute` for a route handler to reach for. A console that
+  could mute or alert would be a second, weaker path around `runner.py`'s
+  guardrails. The single exception is `VerdictWriter`, which records a human
+  verdict on an episode: one statement defined in `conn.py`, self-guarding, the
+  same act as `SUBMIT_FEEDBACK`. `test_routes.py` fails if a second write path
+  appears. Any further write (suppressions, lessons, applying an advisor
+  recommendation) is a new argument to make in `conn.py` first.
+- **Pages other than Overview do not poll.** They load once and on Refresh, so
+  a page does not redraw under someone writing a verdict note, and only the
+  visible page is mounted.
 - **Two source trees, one deployable.** `console/api` (FastAPI) and
   `console/web` (Vite + React + TS) exist as separate roots only because `uv`
   and `npm` each want their own manifest. The Dockerfile builds the web bundle
@@ -133,6 +161,30 @@ A dashboard over the agent's state tables (`AGENT_RUNS`, `EPISODES`, `ALERTS`,
 `deploy/snowflake.yml.tmpl` is a blocked-upstream App Runtime deployment path,
 kept ready to retry; the working path is the SPCS service in
 `sql/07_console_service.sql.tmpl`. Details in `console/README.md`.
+
+## The advisor (`src/snow_gent/advisor/`)
+
+Learns how each tagged job's runtime responds to warehouse size and logs
+recommendations. A contextual bandit written from scratch, no numpy. See
+`docs/advisor.md`. Its invariants:
+
+- **Recommend-only, structurally.** `store.py` writes to `ADVISOR_*` tables and
+  nothing else. `test_advisor.py` fails if any file in the package contains a
+  warehouse-changing statement. Acting on a recommendation is an argued change
+  with its own deterministic gate, not a line added to `run.py`.
+- **Size effects are fitted within a job, never across jobs.** Features are
+  centred on the job's own means in `SizingModel.fit`. Pooling looks simpler
+  and learns the opposite of the truth, because heavy jobs sit on big
+  warehouses.
+- **A recommendation and an experiment stay separate outputs.** `CHANGE` is
+  only ever to a size the job itself has run on; `EXPLORE_SIZE` is for a size
+  it has not. A precise fleet-wide curve is not evidence about one job.
+- **The model is rebuilt from `ADVISOR_JOB_RUNS` every pass.** No persisted
+  model state. Keep it deterministic.
+- **Check the learner in the simulator** (`make advise-simulate`) after any
+  change to `bandit.py` or `sizing.py`. It is the only place a recommendation
+  can be compared against the truth.
+- It is separate from the alerting loop: nothing in `runner.py` imports it.
 
 ## Conventions
 

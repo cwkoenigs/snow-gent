@@ -58,6 +58,18 @@ run-once: render ## Run a single monitoring cycle locally
 reflect: render ## Run the learning pass (distil lessons from episodes + feedback)
 	uv run snow-gent reflect
 
+.PHONY: advise
+advise: render ## Learn job sizing from query history and log recommendations (changes nothing)
+	uv run snow-gent advise
+
+.PHONY: advise-simulate
+advise-simulate: ## Check the sizing learner against a synthetic fleet (no connection needed)
+	uv run snow-gent advise --simulate
+
+.PHONY: advisor-sql
+advisor-sql: render ## Create the advisor's tables and views (sql/08)
+	snow sql -c $(CONN) -f $(BUILD)/sql/08_advisor.sql
+
 .PHONY: doctor
 doctor: render ## Verify connectivity, grants, Cortex, and the notification integration
 	uv run snow-gent doctor
@@ -100,6 +112,10 @@ console-api: ## Serve the console API on :8787 (reads the same .env as the agent
 .PHONY: console-web
 console-web: ## Serve the console frontend on :5173, proxying /api to :8787
 	cd console/web && npm run dev
+
+.PHONY: console-demo
+console-demo: console-build ## Serve the console on :8787 from synthetic data (no connection)
+	cd console/api && uv run snow-gent-console --demo
 
 .PHONY: console-build
 console-build: ## Build the frontend so the API can serve it on its own

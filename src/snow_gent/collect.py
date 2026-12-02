@@ -15,17 +15,28 @@ both of which are fine for a 15-minute polling loop.
 from __future__ import annotations
 
 import logging
+import os
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from .config import Config
-from .db import Db
+from .db import QUERY_TAG, Db
 from .fingerprint import fingerprint
 
 log = logging.getLogger(__name__)
 
 MAX_SAMPLES_PER_GROUP = 3
+
+# Sample records travel into the triage prompt and into EPISODES.EVIDENCE. One
+# multi-megabyte stack trace would otherwise blow the context on every cycle it
+# stays in the window, so the model call fails and that error is never triaged.
+MAX_SAMPLE_FIELD_CHARS = 4000
+
+# How far back a cycle will reach to cover a gap left by a slow or failed
+# predecessor (see `catch_up_window`). Bounded so that restarting after a long
+# outage produces one larger cycle, not a re-read of the whole week.
+MAX_CATCH_UP = timedelta(hours=6)
 
 
 @dataclass
@@ -79,8 +90,13 @@ def _merge(groups: dict[str, SignalGroup], rows: list[dict[str, Any]]) -> None:
             continue
         source = row["source"]
         scope = row.get("scope") or ""
+        # Fingerprint the full message, then clip what is stored. Clipping
+        # first could cut through a quoted literal and change the normalised
+        # head — and with it the signature every suppression is keyed on.
         fp = fingerprint(source, message, scope=scope)
         ts = _as_datetime(row.get("ts"))
+        row = _clip_sample(row)
+        message = row["message"]
 
         existing = groups.get(fp)
         if existing is None:
@@ -102,6 +118,18 @@ def _merge(groups: dict[str, SignalGroup], rows: list[dict[str, Any]]) -> None:
                 existing.samples.append(row)
 
 
+def _clip_sample(row: dict[str, Any]) -> dict[str, Any]:
+    """Bound every text field of a sample record."""
+    clipped: dict[str, Any] = {}
+    for key, value in row.items():
+        if isinstance(value, str) and len(value) > MAX_SAMPLE_FIELD_CHARS:
+            dropped = len(value) - MAX_SAMPLE_FIELD_CHARS
+            value = f"{value[:MAX_SAMPLE_FIELD_CHARS]}... [{dropped} chars truncated]"
+        clipped[key] = value
+    clipped["message"] = (clipped.get("message") or "").strip()
+    return clipped
+
+
 def _as_datetime(value: Any) -> datetime:
     if isinstance(value, datetime):
         return value if value.tzinfo else value.replace(tzinfo=UTC)
@@ -116,6 +144,24 @@ def _as_datetime(value: Any) -> datetime:
 def _collect_event_table(
     db: Db, cfg: Config, start: datetime, end: datetime
 ) -> list[dict[str, Any]]:
+    params: dict[str, Any] = {"start": start, "end": end}
+
+    # The agent's own container logs are exported to this same event table.
+    # Reading them back means a failed cycle logs an error, the next cycle
+    # triages that error, and the agent ends up paging about itself — the
+    # loudest possible source of noise, and one that grows when it is already
+    # struggling. Its own health is what AGENT_RUNS and the console are for.
+    # SPCS sets SNOWFLAKE_SERVICE_NAME in the container; locally it is unset
+    # and nothing is excluded.
+    own_service = os.environ.get("SNOWFLAKE_SERVICE_NAME", "").strip()
+    exclude_self = ""
+    if own_service:
+        exclude_self = (
+            'AND UPPER(COALESCE(RESOURCE_ATTRIBUTES:"snow.service.name"::STRING, \'\')) '
+            "<> UPPER(%(own_service)s)"
+        )
+        params["own_service"] = own_service
+
     sql = f"""
         SELECT
             TIMESTAMP                                          AS TS,
@@ -134,10 +180,11 @@ def _collect_event_table(
           AND TIMESTAMP >= %(start)s
           AND TIMESTAMP <  %(end)s
           AND UPPER(RECORD:severity_text::STRING) IN ('ERROR', 'FATAL')
+          {exclude_self}
         ORDER BY TIMESTAMP DESC
         LIMIT 2000
     """
-    rows = db.query(sql, {"start": start, "end": end})
+    rows = db.query(sql, params)
     return [
         {
             "source": "event_table",
@@ -171,13 +218,24 @@ def _collect_query_history(
             INFORMATION_SCHEMA.QUERY_HISTORY(
                 END_TIME_RANGE_START => %(start)s::TIMESTAMP_LTZ,
                 END_TIME_RANGE_END   => %(end)s::TIMESTAMP_LTZ,
-                RESULT_LIMIT         => 1000
+                -- The maximum the function allows. RESULT_LIMIT is applied to
+                -- all queries before the WHERE below sees them, so a smaller
+                -- number silently drops failures on an account that runs more
+                -- than that many statements per window.
+                RESULT_LIMIT         => 10000
             )
         )
         WHERE ERROR_CODE IS NOT NULL
+          -- Leave out statements issued by the agent itself. A query the
+          -- model wrote badly fails, lands here, and would be triaged next
+          -- cycle by a model that may write another bad query about it.
+          -- Matched on tag AND user so nobody else can hide failures by
+          -- borrowing the tag.
+          AND NOT (COALESCE(QUERY_TAG, '') = %(tag)s AND USER_NAME = CURRENT_USER())
         ORDER BY END_TIME DESC
+        LIMIT 1000
     """
-    rows = db.query(sql, {"start": start, "end": end})
+    rows = db.query(sql, {"start": start, "end": end, "tag": QUERY_TAG})
     return [
         {
             "source": "query_history",
@@ -202,12 +260,20 @@ def _collect_query_history(
 def _collect_task_history(
     db: Db, cfg: Config, start: datetime, end: datetime
 ) -> list[dict[str, Any]]:
+    # TASK_HISTORY can only be ranged on *scheduled* time, but a failure
+    # belongs to the window it *completed* in. A task scheduled at 01:00 that
+    # fails at 01:40 is outside a 15-minute scheduled-time window at every
+    # cycle: still EXECUTING while its start is in range, out of range by the
+    # time it is FAILED. So range wide on scheduled time and filter on
+    # completion — long-running tasks are exactly the ones worth hearing about.
+    scheduled_from = start - timedelta(hours=24)
     sql = """
         SELECT
             COMPLETED_TIME  AS TS,
             NAME            AS TASK_NAME,
             DATABASE_NAME   AS DB_NAME,
             SCHEMA_NAME     AS SCHEMA_NAME,
+            STATE           AS STATE,
             ERROR_CODE      AS ERROR_CODE,
             ERROR_MESSAGE   AS MESSAGE,
             QUERY_ID        AS QUERY_ID,
@@ -215,15 +281,24 @@ def _collect_task_history(
             ATTEMPT_NUMBER  AS ATTEMPT_NUMBER
         FROM TABLE(
             INFORMATION_SCHEMA.TASK_HISTORY(
-                SCHEDULED_TIME_RANGE_START => %(start)s::TIMESTAMP_LTZ,
+                SCHEDULED_TIME_RANGE_START => %(scheduled_from)s::TIMESTAMP_LTZ,
                 SCHEDULED_TIME_RANGE_END   => %(end)s::TIMESTAMP_LTZ,
-                RESULT_LIMIT               => 500
+                RESULT_LIMIT               => 10000,
+                -- Filtered server-side, so RESULT_LIMIT counts failures rather
+                -- than being spent on successful runs.
+                ERROR_ONLY                 => TRUE
             )
         )
-        WHERE STATE = 'FAILED'
+        -- FAILED_AND_AUTO_SUSPENDED is the state that matters most: the task
+        -- hit SUSPEND_TASK_AFTER_NUM_FAILURES and will not run again until a
+        -- human resumes it.
+        WHERE STATE IN ('FAILED', 'FAILED_AND_AUTO_SUSPENDED')
+          AND COMPLETED_TIME >= %(start)s::TIMESTAMP_LTZ
+          AND COMPLETED_TIME <  %(end)s::TIMESTAMP_LTZ
         ORDER BY COMPLETED_TIME DESC
+        LIMIT 500
     """
-    rows = db.query(sql, {"start": start, "end": end})
+    rows = db.query(sql, {"scheduled_from": scheduled_from, "start": start, "end": end})
     return [
         {
             "source": "task_history",
@@ -232,6 +307,7 @@ def _collect_task_history(
             # A task failure is inherently scoped to the task.
             "scope": f"{r['DB_NAME']}.{r['SCHEMA_NAME']}.{r['TASK_NAME']}",
             "task_name": r["TASK_NAME"],
+            "state": r.get("STATE"),
             "error_code": r["ERROR_CODE"],
             "query_id": r["QUERY_ID"],
             "root_task_id": r["ROOT_TASK_ID"],
@@ -251,3 +327,26 @@ _COLLECTORS = {
 def default_window(cfg: Config, now: datetime | None = None) -> tuple[datetime, datetime]:
     end = now or datetime.now(UTC)
     return end - timedelta(minutes=cfg.lookback_minutes), end
+
+
+def catch_up_window(
+    cfg: Config, end: datetime, seconds_since_last_ok: float | None
+) -> tuple[datetime, datetime]:
+    """The window for a cycle ending at `end`, widened to cover any gap.
+
+    The lookback overlap only guarantees coverage while cycles run on time.
+    When one takes longer than the lookback, or the service is down for a
+    while, the stretch between the last completed window and the start of the
+    next would otherwise never be read — and a monitor that silently skips the
+    period in which it was itself in trouble is skipping the wrong period.
+
+    `seconds_since_last_ok` is how long ago the last successful cycle's window
+    ended (None when there has never been one). The window reaches back that
+    far, never less than the configured lookback and never more than
+    MAX_CATCH_UP.
+    """
+    lookback = timedelta(minutes=cfg.lookback_minutes)
+    if seconds_since_last_ok is None or seconds_since_last_ok <= lookback.total_seconds():
+        return end - lookback, end
+    reach = min(timedelta(seconds=seconds_since_last_ok), max(MAX_CATCH_UP, lookback))
+    return end - reach, end

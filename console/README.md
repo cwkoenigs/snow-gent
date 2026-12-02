@@ -1,29 +1,63 @@
 # snow-gent console
 
-A live operations dashboard for the agent. It answers one question — *is the
-thing running, and is it keeping up?* — and it answers it from the agent's own
-state tables rather than from the agent itself, so it still works when the
+The agent's web UI. Four pages, each answering one question from the agent's
+own state tables rather than from the agent itself, so it still works when the
 service is the problem.
+
+| Page | Question | Writes? |
+|---|---|---|
+| **Overview** | Is it running, and is it keeping up? | No |
+| **Review** | Were its decisions right? | One thing: a verdict |
+| **Lessons** | What has it learned, and how has each lesson held up? | No |
+| **Advisor** | What does each project touch, and what should its jobs run on? | No |
 
 ```
 console/
-├── api/     FastAPI over AGENT_RUNS / EPISODES / ALERTS / SUPPRESSIONS
+├── api/     FastAPI over the agent's and advisor's tables
 └── web/     Vite + React + TypeScript, hand-rolled SVG charts
 ```
 
-## It is read-only, and that is structural
+To look at it without an account:
+
+```bash
+make console-install
+make console-demo         # http://localhost:8787, synthetic data, no connection
+```
+
+Demo mode says DEMO.SYNTHETIC in the header. Its advisor rows are produced by
+the real sizing model over a simulated fleet, not written by hand.
+
+## It reads, plus exactly one fixed write
 
 The agent's central invariant is *the model proposes; the harness disposes* —
 every side effect sits behind the deterministic checks in `runner.py`. A
 dashboard that could mute a fingerprint or fire an alert would be a second,
 weaker path around those checks.
 
-So `conn.py` exposes `query` and nothing else. There is no `execute` on the
-console's database handle for a future "just one small UPDATE" to reach for.
-If the console ever needs to write, that should be an argued change to that
-file rather than something that happens quietly inside a route handler.
+So `ReadOnlyDb` in `conn.py` exposes `query` and nothing else. There is no
+`execute` on the console's database handle for a future "just one small
+UPDATE" to reach for.
 
-Feedback still goes through `SUBMIT_FEEDBACK` or `snow-gent feedback`.
+The one exception is a human verdict on an episode, through `VerdictWriter` in
+the same file. It was argued for, not slipped in:
+
+- Verdicts are the only thing a human was ever meant to write, and the agent
+  does not improve without them. Asking reviewers to run SQL meant they did not.
+- It is the same act as the `SUBMIT_FEEDBACK` call in every alert email, and
+  `reflect.py` already treats it as ground truth.
+- It is one statement, defined in `conn.py`, with no SQL from a caller. The
+  statement itself refuses an episode that does not exist or already has a
+  verdict.
+- It cannot alert and cannot mute directly. A `NOISE` verdict on an alert leads
+  to a 7-day mute only through the reflection pass, as it does any other way.
+  The Review page says so before the verdict is submitted.
+
+On the public SPCS endpoint the verdict is attributed to the signed-in user,
+taken from the `Sf-Context-Current-User` header that Snowflake's ingress sets.
+
+Anything further — editing a suppression, changing a lesson, applying an
+advisor recommendation — is a separate argument. `tests/test_routes.py` fails
+if a second write path appears.
 
 ## Two source trees, one deployable
 
@@ -142,6 +176,31 @@ a dashboard that stalls when the agent is unreachable is useless exactly when
 it is needed.
 
 ## What it shows
+
+### Review
+
+Recent triage decisions, with what the agent concluded and why. Each can be
+given a verdict in two steps: pick one, read what it will do, submit. Episodes
+written every cycle by an active suppression are left out, since no decision
+was made in them.
+
+### Lessons
+
+Every lesson with its kind, guidance, rationale, effective confidence, and
+track record, plus how many verdicts are waiting for the next learning pass.
+Read-only on purpose: a lesson is promoted or retired by verdicts on the
+decisions that used it, and that arithmetic is the only ground truth in the
+loop.
+
+### Advisor
+
+The sizing recommendations (changes, suggested trial runs, and the estimate at
+every size for any job), the projects ranked by compute, and what a selected
+project touches. There is no "apply" button. If `sql/08` has not been applied
+the page says the advisor is not set up rather than showing an error. See
+`docs/advisor.md`.
+
+### Overview
 
 | Panel | Source | Reads |
 |---|---|---|

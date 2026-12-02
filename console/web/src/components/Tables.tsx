@@ -100,7 +100,7 @@ export function FailuresCard({ failures }: { failures: FailureRow[] }) {
 
 export function AlertsCard({ alerts }: { alerts: AlertRow[] }) {
   return (
-    <Card title="Alerts sent" subtitle="Notifications that actually left the account">
+    <Card title="Alerts" subtitle="Every alert the agent decided on, with its delivery status">
       {alerts.length === 0 ? (
         <div className="empty">No alerts in this window</div>
       ) : (

@@ -137,13 +137,20 @@ def format_body(
     lines.append(group.sample_message[:2000])
     lines.append("")
 
-    history = evidence.get("history") or {}
-    if history:
+    if "history" in evidence:
+        history = evidence["history"] or {}
         lines.append("Signature history")
         lines.append("-----------------")
-        lines.append(f"  total seen      : {history.get('total_seen', 'new')}")
-        lines.append(f"  times alerted   : {history.get('times_alerted', 0)}")
-        lines.append(f"  times suppressed: {history.get('times_suppressed', 0)}")
+        if history.get("unavailable"):
+            lines.append("  could not be read this cycle")
+        elif history:
+            lines.append(f"  total seen      : {history.get('total_seen', 0)}")
+            lines.append(f"  times alerted   : {history.get('times_alerted', 0)}")
+            lines.append(f"  times suppressed: {history.get('times_suppressed', 0)}")
+        else:
+            # Worth saying outright: a first occurrence is the single most
+            # useful fact for whoever is deciding whether to get out of bed.
+            lines.append("  first time this signature has been seen")
         lines.append("")
 
     lessons = evidence.get("lessons_used") or []

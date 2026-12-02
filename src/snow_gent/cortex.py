@@ -167,18 +167,35 @@ def extract_json(text: str) -> dict:
     if not text:
         raise ValueError("empty response")
 
+    # Try the response as-is before looking for a fence. A clean JSON reply can
+    # itself *contain* a fenced block — a recommended action that quotes a SQL
+    # snippet, say — and stripping to the fence first would throw away the
+    # valid object and keep the snippet.
+    candidates = [text]
     fenced = _FENCE.search(text)
     if fenced:
-        text = fenced.group(1).strip()
+        candidates.append(fenced.group(1).strip())
 
-    try:
-        parsed = json.loads(text)
+    for candidate in candidates:
+        try:
+            parsed = json.loads(candidate)
+        except json.JSONDecodeError:
+            continue
         if isinstance(parsed, dict):
             return parsed
-    except json.JSONDecodeError:
-        pass
 
-    # Scan for a balanced object, respecting string literals and escapes.
+    # Scanning prefers the fenced body: when a model wraps its answer in a
+    # fence, braces in the surrounding prose are not the answer.
+    for candidate in reversed(candidates):
+        found = _scan_for_object(candidate)
+        if found is not None:
+            return found
+
+    raise ValueError(f"no JSON object found in response: {text[:200]!r}")
+
+
+def _scan_for_object(text: str) -> dict | None:
+    """Find the first balanced `{...}` that parses, respecting string literals."""
     start = text.find("{")
     while start != -1:
         depth, in_string, escaped = 0, False, False
@@ -198,9 +215,11 @@ def extract_json(text: str) -> dict:
                     depth -= 1
                     if depth == 0:
                         try:
-                            return json.loads(text[start : i + 1])
+                            parsed = json.loads(text[start : i + 1])
                         except json.JSONDecodeError:
                             break
+                        if isinstance(parsed, dict):
+                            return parsed
+                        break
         start = text.find("{", start + 1)
-
-    raise ValueError(f"no JSON object found in response: {text[:200]!r}")
+    return None
