@@ -1,11 +1,24 @@
-"""Snowflake access for the console — read paths only, by construction.
+"""Snowflake access for the console — reads, plus exactly one fixed write.
 
 The agent's central invariant is that every side effect sits behind the
 deterministic checks in `runner.py`. The console is a *viewer*: it renders what
-already happened. It has no business writing anything, so this wrapper exposes
-`query` and nothing else — there is deliberately no `execute` here for a future
-"just one small UPDATE" to reach for. If the console ever needs to write, that
-should be an argued change to this file, not an accident in a route handler.
+already happened. So `ReadOnlyDb` exposes `query` and nothing else — there is
+deliberately no `execute` here for a future "just one small UPDATE" to reach
+for.
+
+The one exception is argued, not accidental. The learning loop only improves
+when people give verdicts, and "run this SQL statement" is a review workflow
+nobody uses. `VerdictWriter` below records a human verdict on an episode. It is
+the same act as the SUBMIT_FEEDBACK call in every alert email, it is what
+`reflect.py` already treats as ground truth, and it is the only thing a human
+was ever meant to write. It is one statement, defined in this file, with no SQL
+supplied by a caller. It cannot alert, and it cannot mute directly: a NOISE
+verdict leads to a mute only through the reflection pass, exactly as it does
+when submitted any other way.
+
+Anything beyond that — editing a suppression, changing a lesson, acting on an
+advisor recommendation — is a different argument and needs to be made here
+first.
 
 Connections are held rather than opened per request (a dashboard polls every few
 seconds and a fresh Snowflake session per poll is pure latency), but any failure
@@ -56,6 +69,15 @@ class ReadOnlyDb:
         traffic is a handful of queries every few seconds, so contention is not
         a concern and one connection is simpler to reason about than a pool.
         """
+        return self._run(sql, params, fetch=True)
+
+    def _run(self, sql: str, params: dict[str, Any] | None, *, fetch: bool) -> Any:
+        """Run one statement under the lock. Returns rows, or the row count.
+
+        Private on purpose. `query` is the public read path; the only caller
+        that passes `fetch=False` is `VerdictWriter`, with a statement defined
+        in this file.
+        """
         import snowflake.connector
 
         if not self._lock.acquire(timeout=LOCK_WAIT_SECONDS):
@@ -68,7 +90,7 @@ class ReadOnlyDb:
                 try:
                     with conn.cursor(snowflake.connector.DictCursor) as cur:
                         cur.execute(sql, params)
-                        return cur.fetchall()
+                        return cur.fetchall() if fetch else cur.rowcount
                 except Exception:
                     # First failure is usually a dead session; drop it and retry
                     # once on a fresh connection. A second failure is real.
@@ -108,3 +130,57 @@ class ReadOnlyDb:
     def close(self) -> None:
         with self._lock:
             self._discard()
+
+
+VALID_VERDICTS = ("USEFUL", "NOISE", "MISSED", "WRONG_SEVERITY")
+
+# The single write the console can make. Three properties are built into the
+# statement itself rather than left to the caller:
+#   - it only inserts into FEEDBACK;
+#   - it inserts nothing for an episode that does not exist;
+#   - it inserts nothing for an episode that already has a verdict.
+# The last one makes the retry in `_run` safe (a second attempt after a
+# successful first is a no-op) and stops a double-click from being scored
+# twice by credit assignment.
+_RECORD_VERDICT = """
+    INSERT INTO {feedback} (FEEDBACK_ID, EPISODE_ID, VERDICT, NOTE, SUBMITTED_BY)
+    SELECT %(fid)s, %(eid)s, %(verdict)s, %(note)s,
+           COALESCE(NULLIF(%(by)s, ''), CURRENT_USER())
+    FROM (SELECT 1 AS ONE_ROW)
+    WHERE EXISTS (SELECT 1 FROM {episodes} WHERE EPISODE_ID = %(eid)s)
+      AND NOT EXISTS (SELECT 1 FROM {feedback} WHERE EPISODE_ID = %(eid)s)
+"""
+
+
+class VerdictWriter:
+    """Records a human verdict on an episode. That is all it can do."""
+
+    def __init__(self, db: ReadOnlyDb, cfg: Config) -> None:
+        self._db = db
+        self._sql = _RECORD_VERDICT.format(
+            feedback=cfg.table("FEEDBACK"), episodes=cfg.table("EPISODES")
+        )
+
+    def record(
+        self, feedback_id: str, episode_id: str, verdict: str, note: str, submitted_by: str
+    ) -> bool:
+        """Insert the verdict. False if nothing was written.
+
+        Nothing is written when the episode does not exist or has already been
+        reviewed; the caller works out which and tells the user.
+        """
+        verdict = verdict.strip().upper()
+        if verdict not in VALID_VERDICTS:
+            raise ValueError(f"verdict must be one of {list(VALID_VERDICTS)}")
+        inserted = self._db._run(
+            self._sql,
+            {
+                "fid": feedback_id,
+                "eid": episode_id,
+                "verdict": verdict,
+                "note": note[:4000],
+                "by": submitted_by[:200],
+            },
+            fetch=False,
+        )
+        return bool(inserted)

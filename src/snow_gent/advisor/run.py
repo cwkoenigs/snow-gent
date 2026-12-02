@@ -56,6 +56,16 @@ class Advisor:
             summary["recommendations"] = len(items)
             summary["changes"] = sum(1 for _, r in items if r.kind == "CHANGE")
             summary["experiments"] = sum(1 for _, r in items if r.explore_size)
+            # Best-effort. The map is useful on its own, but it depends on
+            # ACCESS_HISTORY and scans a month of it; a pass that produced good
+            # recommendations must not be recorded as failed because of it.
+            try:
+                self.store.refresh_footprint()
+                summary["footprint_refreshed"] = True
+            except Exception:  # noqa: BLE001
+                log.exception("could not refresh the project footprint snapshot")
+                summary["footprint_refreshed"] = False
+
             self.store.finish_pass(pass_id, "OK", summary)
             log.info(
                 "advisor pass %s: %d runs, %d jobs, %d recommendations "

@@ -2,6 +2,7 @@
 
     snow-gent-console            # serve on :8787
     snow-gent-console --reload   # development
+    snow-gent-console --demo     # synthetic data, no Snowflake connection
 
 The console reads exactly the same environment as the agent, from the same
 files, so a working `make run-once` implies a working console. No second set of
@@ -30,6 +31,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--host", default="127.0.0.1", help="bind address (default: loopback)")
     parser.add_argument("--port", type=int, default=8787)
     parser.add_argument("--reload", action="store_true", help="reload on code changes")
+    parser.add_argument(
+        "--demo",
+        action="store_true",
+        help="serve synthetic data so the UI can be looked at without an account",
+    )
     parser.add_argument("-v", "--verbose", action="store_true")
     parser.add_argument(
         "--env-file",
@@ -48,15 +54,20 @@ def main(argv: list[str] | None = None) -> int:
     )
     logging.getLogger("snowflake.connector").setLevel(logging.WARNING)
 
-    for env_file in args.env_file or DEFAULT_ENV_FILES:
-        count = _load_env_file(env_file)
-        if count:
-            logging.getLogger(__name__).info("loaded %d setting(s) from %s", count, env_file)
+    if args.demo:
+        logging.getLogger(__name__).warning(
+            "DEMO MODE: every number on screen is synthetic; nothing connects to Snowflake"
+        )
+    else:
+        for env_file in args.env_file or DEFAULT_ENV_FILES:
+            count = _load_env_file(env_file)
+            if count:
+                logging.getLogger(__name__).info("loaded %d setting(s) from %s", count, env_file)
 
     import uvicorn
 
     uvicorn.run(
-        "snow_gent_console.app:build",
+        "snow_gent_console.demo:build" if args.demo else "snow_gent_console.app:build",
         factory=True,
         host=args.host,
         port=args.port,

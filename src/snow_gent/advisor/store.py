@@ -140,6 +140,19 @@ class AdvisorStore:
         )
         return to_observations(rows)
 
+    def refresh_footprint(self) -> None:
+        """Replace the footprint snapshot with the current state of the view."""
+        self.db.execute(
+            f"""
+            INSERT OVERWRITE INTO {self.cfg.table("ADVISOR_FOOTPRINT")}
+                (PROJECT, JOB, ENV, OBJECT_DOMAIN, OBJECT_NAME, DIRECTION,
+                 QUERIES, FIRST_SEEN, LAST_SEEN)
+            SELECT PROJECT, JOB, ENV, OBJECT_DOMAIN, OBJECT_NAME, DIRECTION,
+                   QUERIES, FIRST_SEEN, LAST_SEEN
+            FROM {self.cfg.table("ADVISOR_PROJECT_FOOTPRINT")}
+            """
+        )
+
     # -- writing conclusions -----------------------------------------------
 
     def start_pass(self) -> str:

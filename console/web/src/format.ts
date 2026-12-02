@@ -47,7 +47,11 @@ export function duration(ms: number | null | undefined): string {
   // Round once, then split. Splitting first rendered 119.6s as "1m 60s".
   const whole = Math.round(seconds)
   if (whole < 60) return `${whole}s`
-  return `${Math.floor(whole / 60)}m ${String(whole % 60).padStart(2, '0')}s`
+  if (whole < 3600) return `${Math.floor(whole / 60)}m ${String(whole % 60).padStart(2, '0')}s`
+  // Past an hour the seconds are noise, and "6300m 46s" is not a duration
+  // anyone reads. Totals over many runs reach this range.
+  const minutes = Math.round(whole / 60)
+  return `${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, '0')}m`
 }
 
 /** Terser duration for axis ticks: "0", "30s", "2m", "1h".

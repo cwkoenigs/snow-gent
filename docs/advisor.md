@@ -61,6 +61,12 @@ WHERE KIND = 'CHANGE'
 ORDER BY SAVING_FRACTION DESC;
 ```
 
+## Seeing it
+
+The console has an **Advisor** page with all three layers: recommendations with
+the estimate at every size, projects ranked by compute, and what a selected
+project touches. `make console-demo` shows it on synthetic data.
+
 ## Running it
 
 ```bash
@@ -103,7 +109,8 @@ Three design points are load-bearing:
   fit gets a slope of +0.3 to +0.5 per size step where the truth is negative.
 - **It tracks how sure it is.** A job seen only on Medium has a well-known
   runtime on Medium and an unknown one everywhere else. A size is recommended
-  only when its runtime is known to roughly ±40%.
+  only when the job has run on it and its runtime there is known to roughly
+  ±40%.
 - **The model is rebuilt from the run log on every pass.** There is no stored
   model to drift or corrupt, and the same rows always give the same answer.
 
@@ -111,11 +118,14 @@ Three design points are load-bearing:
 
 Each row carries two outputs:
 
-- `RECOMMENDED_SIZE` with `KIND = CHANGE` — there is evidence. The job has run
-  at more than one size and another is clearly better.
-- `EXPLORE_SIZE` — there is not enough evidence, but one trial run at this size
-  would be informative and might be a clear win. Always within one step of a
-  size the job has already used.
+- `RECOMMENDED_SIZE` with `KIND = CHANGE` — there is evidence. The job has
+  actually run on that size and it is clearly better. A job is never told to
+  move to a size it has not run on, however well the fleet-wide curve is known:
+  jobs differ by a factor of several in how they scale.
+- `EXPLORE_SIZE` — a size the job has not run on, where one trial run would be
+  informative and might be a clear win. Always within one step of a size the
+  job has already used. This is where the fleet-wide curve earns its keep: it
+  picks the trial worth running.
 
 **This matters more than anything else on this page.** The advisor cannot learn
 how a job responds to a size it has never run on. If every job only ever runs at
@@ -124,8 +134,9 @@ the `EXPLORE_SIZE` suggestions, or jobs must already vary in size, for it to
 have anything to learn from.
 
 The simulator shows both cases. With trial runs followed, a fleet starting
-47–125% above the cheapest possible configuration ends 1–5% above it. With no
-trial runs, it ends exactly where it started.
+18–125% above the cheapest possible configuration ends 3–6% above it, and that
+figure includes the cost of the trial runs themselves. With no trial runs, it
+ends exactly where it started.
 
 ## What the estimates are not
 

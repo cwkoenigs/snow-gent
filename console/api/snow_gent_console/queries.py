@@ -152,3 +152,167 @@ def active_suppressions(db: ReadOnlyDb, cfg: Config) -> list[dict]:
         LIMIT 100
         """
     )
+
+
+# --------------------------------------------------------------------------
+# Review: episodes awaiting, or carrying, a human verdict
+# --------------------------------------------------------------------------
+
+EPISODE_FILTERS = {
+    # Each value is a fixed SQL fragment. The filter name comes from the
+    # browser; the SQL never does.
+    "needs_review": "f.VERDICT IS NULL AND e.ACTION = 'ALERTED'",
+    "alerted": "e.ACTION = 'ALERTED'",
+    "watched": "e.ACTION = 'WATCHED'",
+    "suppressed": "e.ACTION = 'SUPPRESSED'",
+    "reviewed": "f.VERDICT IS NOT NULL",
+    "all": "TRUE",
+}
+
+
+def episodes(
+    db: ReadOnlyDb, cfg: Config, hours: int, which: str = "needs_review", limit: int = 100
+) -> list[dict]:
+    """Triage decisions, newest first, with any verdict already given.
+
+    Episodes written by an active suppression are left out: one is recorded
+    every cycle for every muted signature, no decision was made in them, and
+    they would bury the handful a person should actually look at.
+    """
+    condition = EPISODE_FILTERS.get(which, EPISODE_FILTERS["needs_review"])
+    return db.query(
+        f"""
+        SELECT
+            e.EPISODE_ID, e.CREATED_AT, e.FINGERPRINT, e.SOURCE, e.SEVERITY, e.ACTION,
+            e.TITLE, e.SUMMARY, e.LIKELY_CAUSE, e.CONFIDENCE, e.OCCURRENCES,
+            ARRAY_SIZE(e.LESSONS_USED)                       AS LESSONS_APPLIED,
+            COALESCE(e.EVIDENCE:degraded::BOOLEAN, FALSE)    AS DEGRADED,
+            f.VERDICT, f.NOTE AS VERDICT_NOTE, f.SUBMITTED_BY AS REVIEWED_BY,
+            f.CREATED_AT AS REVIEWED_AT
+        FROM {cfg.table('EPISODES')} e
+        LEFT JOIN {cfg.table('FEEDBACK')} f ON f.EPISODE_ID = e.EPISODE_ID
+        WHERE e.CREATED_AT > DATEADD('hour', %(back)s, SYSDATE())
+          AND e.EVIDENCE:suppression IS NULL
+          AND {condition}
+        QUALIFY ROW_NUMBER() OVER (PARTITION BY e.EPISODE_ID ORDER BY f.CREATED_AT DESC) = 1
+        ORDER BY e.CREATED_AT DESC
+        LIMIT {int(limit)}
+        """,
+        _window(hours),
+    )
+
+
+def episode_review_state(db: ReadOnlyDb, cfg: Config, episode_id: str) -> dict:
+    """Does this episode exist, and has it been reviewed? One row, always."""
+    rows = db.query(
+        f"""
+        SELECT
+            (SELECT COUNT(*) FROM {cfg.table('EPISODES')} WHERE EPISODE_ID = %(id)s) AS EPISODES,
+            (SELECT COUNT(*) FROM {cfg.table('FEEDBACK')} WHERE EPISODE_ID = %(id)s) AS VERDICTS
+        """,
+        {"id": episode_id},
+    )
+    return rows[0] if rows else {"EPISODES": 0, "VERDICTS": 0}
+
+
+# --------------------------------------------------------------------------
+# Lessons: what the agent has learned, and how each lesson has held up
+# --------------------------------------------------------------------------
+
+
+def lessons(db: ReadOnlyDb, cfg: Config, limit: int = 300) -> list[dict]:
+    return db.query(
+        f"""
+        SELECT
+            LESSON_ID, KIND, PATTERN, LESSON, RATIONALE, SOURCE,
+            EFFECTIVE_CONFIDENCE, HIT_COUNT, WIN_COUNT, LOSS_COUNT,
+            ACTIVE, CREATED_AT, UPDATED_AT
+        FROM {cfg.table('LESSONS_SCORED')}
+        ORDER BY ACTIVE DESC, EFFECTIVE_CONFIDENCE DESC, UPDATED_AT DESC
+        LIMIT {int(limit)}
+        """
+    )
+
+
+def feedback_backlog(db: ReadOnlyDb, cfg: Config) -> dict:
+    """Verdicts given but not yet folded into lessons by a reflection pass."""
+    rows = db.query(
+        f"""
+        SELECT COUNT_IF(PROCESSED_AT IS NULL) AS PENDING_VERDICTS,
+               COUNT(*)                       AS TOTAL_VERDICTS,
+               MAX(PROCESSED_AT)              AS LAST_REFLECTED_AT
+        FROM {cfg.table('FEEDBACK')}
+        """
+    )
+    return rows[0] if rows else {}
+
+
+# --------------------------------------------------------------------------
+# Advisor: the job map, and what the sizing learner suggests
+# --------------------------------------------------------------------------
+
+
+def advisor_last_pass(db: ReadOnlyDb, cfg: Config) -> dict:
+    rows = db.query(
+        f"""
+        SELECT PASS_ID, STARTED_AT, FINISHED_AT, STATUS, RUNS_USED, JOBS_SEEN,
+               RECOMMENDATIONS, CHANGES, EXPERIMENTS, NOISE_SIGMA, ERROR
+        FROM {cfg.table('ADVISOR_PASSES')}
+        ORDER BY STARTED_AT DESC
+        LIMIT 1
+        """
+    )
+    return rows[0] if rows else {}
+
+
+def advisor_recommendations(db: ReadOnlyDb, cfg: Config, limit: int = 500) -> list[dict]:
+    """The newest recommendation per job. Changes first, then trials, then keeps."""
+    return db.query(
+        f"""
+        SELECT PROJECT, JOB, ENV, WAREHOUSE_NAME, KIND, CURRENT_SIZE, RECOMMENDED_SIZE,
+               EXPLORE_SIZE, SAVING_FRACTION, CURRENT_SECONDS, RECOMMENDED_SECONDS,
+               CURRENT_CREDITS, RECOMMENDED_CREDITS, RUNS_OBSERVED, RATIONALE,
+               ESTIMATES, CREATED_AT
+        FROM {cfg.table('ADVISOR_LATEST_RECOMMENDATIONS')}
+        ORDER BY IFF(KIND = 'CHANGE', 0, IFF(EXPLORE_SIZE IS NOT NULL, 1, 2)),
+                 SAVING_FRACTION DESC, PROJECT, JOB
+        LIMIT {int(limit)}
+        """
+    )
+
+
+def advisor_projects(db: ReadOnlyDb, cfg: Config) -> list[dict]:
+    """One row per project: how much it runs and what it runs on."""
+    return db.query(
+        f"""
+        SELECT PROJECT,
+               COUNT(DISTINCT JOB)             AS JOBS,
+               COUNT(DISTINCT WAREHOUSE_NAME)  AS WAREHOUSES,
+               COUNT(*)                        AS RUNS,
+               SUM(EXECUTION_SECONDS)          AS EXECUTION_SECONDS,
+               SUM(BYTES_SCANNED) / POWER(1024, 3) AS GB_SCANNED,
+               COUNT_IF(FAILED_QUERIES > 0)    AS RUNS_WITH_FAILURES,
+               MAX(FINISHED_AT)                AS LAST_RUN_AT
+        FROM {cfg.table('ADVISOR_JOB_RUNS')}
+        WHERE FINISHED_AT > DATEADD('day', -30, CURRENT_TIMESTAMP())
+        GROUP BY PROJECT
+        ORDER BY EXECUTION_SECONDS DESC
+        LIMIT 200
+        """
+    )
+
+
+def advisor_footprint(db: ReadOnlyDb, cfg: Config, project: str, limit: int = 500) -> list[dict]:
+    """Everything one project touched. Reads the snapshot the advisor pass
+    refreshes, not the live view: the view scans a month of account history,
+    which is no query to run from a dashboard."""
+    return db.query(
+        f"""
+        SELECT JOB, ENV, OBJECT_DOMAIN, OBJECT_NAME, DIRECTION, QUERIES, FIRST_SEEN, LAST_SEEN
+        FROM {cfg.table('ADVISOR_FOOTPRINT')}
+        WHERE PROJECT = %(project)s
+        ORDER BY OBJECT_DOMAIN, OBJECT_NAME, DIRECTION
+        LIMIT {int(limit)}
+        """,
+        {"project": project},
+    )

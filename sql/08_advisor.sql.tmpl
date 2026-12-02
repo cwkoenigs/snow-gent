@@ -173,6 +173,22 @@ FROM touched
 WHERE OBJECT_NAME IS NOT NULL
 GROUP BY PROJECT, JOB, ENV, OBJECT_DOMAIN, OBJECT_NAME, DIRECTION;
 
+/* A snapshot of the view above, refreshed by each advisor pass. The console
+   reads this rather than the view: the view scans a month of account history,
+   which is a job for a scheduled pass, not for a page load. */
+CREATE TABLE IF NOT EXISTS ADVISOR_FOOTPRINT (
+    PROJECT        STRING,
+    JOB            STRING,
+    ENV            STRING,
+    OBJECT_DOMAIN  STRING,
+    OBJECT_NAME    STRING,
+    DIRECTION      STRING,          -- READ | WRITE | USE
+    QUERIES        NUMBER,
+    FIRST_SEEN     TIMESTAMP_LTZ,
+    LAST_SEEN      TIMESTAMP_LTZ,
+    REFRESHED_AT   TIMESTAMP_NTZ NOT NULL DEFAULT SYSDATE()
+);
+
 /* --- Reading the output -------------------------------------------------- */
 -- What should change, biggest saving first:
 -- SELECT PROJECT, JOB, WAREHOUSE_NAME, CURRENT_SIZE, RECOMMENDED_SIZE,

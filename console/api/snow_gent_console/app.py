@@ -16,19 +16,21 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import uuid
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
 from snow_gent.config import Config, ConfigError
 
 from . import queries
-from .conn import QueryBusyError, ReadOnlyDb
+from .conn import VALID_VERDICTS, QueryBusyError, ReadOnlyDb, VerdictWriter
 
 log = logging.getLogger(__name__)
 
@@ -49,6 +51,53 @@ WEB_DIST = Path(
 CACHE_TTL_SECONDS = 5.0
 
 VALID_WINDOWS = (1, 6, 24, 72, 168)
+
+# Snowflake's ingress sets this on every request to a public SPCS endpoint,
+# after it has authenticated the caller. It is how a verdict gets attributed to
+# the person who gave it rather than to the service's own user. Absent when
+# running locally, where the connection's user is recorded instead.
+CALLER_HEADER = "Sf-Context-Current-User"
+
+
+class VerdictIn(BaseModel):
+    verdict: str = Field(max_length=32)
+    note: str = Field(default="", max_length=4000)
+
+
+def _snap(hours: int) -> int:
+    """Nearest supported window, so every client shares the same buckets."""
+    return hours if hours in VALID_WINDOWS else min(VALID_WINDOWS, key=lambda w: abs(w - hours))
+
+
+def _encode(payload: Any) -> Any:
+    return json.loads(json.dumps(payload, default=_json_default))
+
+
+def _guarded(read: Any) -> Any:
+    """Run a read, turning its failures into the two statuses the UI expects."""
+    try:
+        return read()
+    except QueryBusyError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001 - the browser needs the reason
+        log.exception("console query failed")
+        raise HTTPException(
+            status_code=502,
+            detail=f"Snowflake query failed: {type(exc).__name__}: {exc}",
+        ) from exc
+
+
+def _parse_estimates(row: dict) -> dict:
+    """ESTIMATES is a VARIANT, which the connector hands back as JSON text."""
+    raw = row.get("estimates")
+    if isinstance(raw, str):
+        try:
+            row["estimates"] = json.loads(raw)
+        except ValueError:
+            row["estimates"] = []
+    elif raw is None:
+        row["estimates"] = []
+    return row
 
 
 class _Snapshot:
@@ -206,9 +255,12 @@ def _public_config(cfg: Config) -> dict:
     }
 
 
-def create_app(cfg: Config | None = None) -> FastAPI:
+def create_app(cfg: Config | None = None, db: ReadOnlyDb | None = None) -> FastAPI:
+    """Build the app. `db` is injectable so the routes can be tested, and the
+    UI demonstrated, without a Snowflake account."""
     cfg = cfg or Config.from_env()
-    db = ReadOnlyDb(cfg)
+    db = db or ReadOnlyDb(cfg)
+    verdicts = VerdictWriter(db, cfg)
     cache = _Snapshot(CACHE_TTL_SECONDS)
     agent_status_url = os.environ.get("SNOW_GENT_CONSOLE_AGENT_STATUS_URL", "")
 
@@ -220,7 +272,7 @@ def create_app(cfg: Config | None = None) -> FastAPI:
     app.add_middleware(
         CORSMiddleware,
         allow_origin_regex=r"http://(localhost|127\.0\.0\.1):\d+",
-        allow_methods=["GET"],
+        allow_methods=["GET", "POST"],
         allow_headers=["*"],
     )
 
@@ -280,6 +332,99 @@ def create_app(cfg: Config | None = None) -> FastAPI:
         encoded = json.loads(json.dumps(payload, default=_json_default))
         cache.put(hours, encoded)
         return JSONResponse(encoded)
+
+    # -- review ----------------------------------------------------------------
+
+    @app.get("/api/episodes")
+    def episodes(
+        hours: int = Query(24, ge=1, le=168), show: str = Query("needs_review")
+    ) -> JSONResponse:
+        hours = _snap(hours)
+        if show not in queries.EPISODE_FILTERS:
+            show = "needs_review"
+        rows = _guarded(lambda: _lower(queries.episodes(db, cfg, hours, show)))
+        return JSONResponse(
+            _encode({"window_hours": hours, "show": show, "episodes": rows})
+        )
+
+    @app.post("/api/episodes/{episode_id}/verdict")
+    def give_verdict(episode_id: str, body: VerdictIn, request: Request) -> JSONResponse:
+        """Record a human verdict. The console's only write — see conn.py."""
+        verdict = body.verdict.strip().upper()
+        if verdict not in VALID_VERDICTS:
+            raise HTTPException(
+                status_code=422, detail=f"verdict must be one of {list(VALID_VERDICTS)}"
+            )
+        if len(episode_id) > 64:
+            raise HTTPException(status_code=404, detail="no such episode")
+
+        caller = request.headers.get(CALLER_HEADER, "").strip()
+        feedback_id = f"F-{uuid.uuid4().hex[:12]}"
+        written = _guarded(
+            lambda: verdicts.record(feedback_id, episode_id, verdict, body.note.strip(), caller)
+        )
+        if not written:
+            # Nothing was inserted: work out which of the two reasons applies
+            # so the reviewer is told something they can act on.
+            state = _lower_one(_guarded(lambda: queries.episode_review_state(db, cfg, episode_id)))
+            if not int(state.get("episodes") or 0):
+                raise HTTPException(status_code=404, detail=f"no episode {episode_id}")
+            raise HTTPException(
+                status_code=409, detail="this episode already has a verdict"
+            )
+        log.info("verdict %s on %s by %s", verdict, episode_id, caller or "<connection user>")
+        return JSONResponse({"feedback_id": feedback_id, "episode_id": episode_id,
+                             "verdict": verdict}, status_code=201)
+
+    # -- lessons ---------------------------------------------------------------
+
+    @app.get("/api/lessons")
+    def lessons() -> JSONResponse:
+        def read() -> dict:
+            return {
+                "lessons": _lower(queries.lessons(db, cfg)),
+                "backlog": _lower_one(queries.feedback_backlog(db, cfg) or {}),
+                "min_lesson_confidence": cfg.min_lesson_confidence,
+            }
+
+        return JSONResponse(_encode(_guarded(read)))
+
+    # -- advisor ---------------------------------------------------------------
+
+    @app.get("/api/advisor")
+    def advisor() -> JSONResponse:
+        """Recommendations and the project list.
+
+        The advisor is optional: its tables only exist once sql/08 has been
+        applied. A missing table is reported as "not set up" rather than as an
+        error, because on a fresh deployment that is simply the truth.
+        """
+        try:
+            payload = {
+                "available": True,
+                "last_pass": _lower_one(queries.advisor_last_pass(db, cfg) or {}),
+                "recommendations": [
+                    _parse_estimates(row)
+                    for row in _lower(queries.advisor_recommendations(db, cfg))
+                ],
+                "projects": _lower(queries.advisor_projects(db, cfg)),
+                "time_value_credits_per_hour": cfg.advisor_time_value,
+                "max_size": cfg.advisor_max_size,
+            }
+        except QueryBusyError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except Exception as exc:  # noqa: BLE001
+            log.info("advisor tables not readable: %s", exc)
+            payload = {
+                "available": False,
+                "reason": f"{type(exc).__name__}: {exc}",
+            }
+        return JSONResponse(_encode(payload))
+
+    @app.get("/api/advisor/footprint")
+    def footprint(project: str = Query(..., min_length=1, max_length=200)) -> JSONResponse:
+        rows = _guarded(lambda: _lower(queries.advisor_footprint(db, cfg, project)))
+        return JSONResponse(_encode({"project": project, "objects": rows}))
 
     if WEB_DIST.is_dir():
         # html=True makes the SPA entry point the fallback for unknown paths.

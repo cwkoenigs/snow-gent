@@ -32,6 +32,7 @@ The console is a separate app with separate checks:
 make console-install   # uv sync (console/api) + npm install (console/web)
 make console-api       # serve the API on :8787 (reads the same .env as the agent)
 make console-web       # frontend on :5173, proxying /api to :8787
+make console-demo      # serve the UI from synthetic data; no Snowflake connection
 make console-check     # ruff + pytest on the API, tsc on the frontend
 make console-image     # docker build (from the repo root — see below)
 make console-service   # create the console SPCS service (sql/07)
@@ -126,14 +127,22 @@ passes NaN straight through, and NaN compares False against every threshold.
 
 ## The operations console (`console/`)
 
-A dashboard over the agent's state tables (`AGENT_RUNS`, `EPISODES`, `ALERTS`,
-`SUPPRESSIONS`). Its invariants:
+The agent's web UI: four pages (Overview, Review, Lessons, Advisor) over the
+agent's and advisor's tables. `make console-demo` serves it from synthetic data
+with no connection. Its invariants:
 
-- **Read-only, structurally.** `console/api/.../conn.py` exposes `query` and
-  nothing else — there is deliberately no `execute` for a route handler to
-  reach for. A console that could mute or alert would be a second, weaker path
-  around `runner.py`'s guardrails. If the console ever needs to write, that is
-  an argued change to `conn.py`, not a quiet addition.
+- **Reads, plus exactly one fixed write.** `ReadOnlyDb` in
+  `console/api/.../conn.py` exposes `query` and nothing else — there is
+  deliberately no `execute` for a route handler to reach for. A console that
+  could mute or alert would be a second, weaker path around `runner.py`'s
+  guardrails. The single exception is `VerdictWriter`, which records a human
+  verdict on an episode: one statement defined in `conn.py`, self-guarding, the
+  same act as `SUBMIT_FEEDBACK`. `test_routes.py` fails if a second write path
+  appears. Any further write (suppressions, lessons, applying an advisor
+  recommendation) is a new argument to make in `conn.py` first.
+- **Pages other than Overview do not poll.** They load once and on Refresh, so
+  a page does not redraw under someone writing a verdict note, and only the
+  visible page is mounted.
 - **Two source trees, one deployable.** `console/api` (FastAPI) and
   `console/web` (Vite + React + TS) exist as separate roots only because `uv`
   and `npm` each want their own manifest. The Dockerfile builds the web bundle
@@ -167,8 +176,9 @@ recommendations. A contextual bandit written from scratch, no numpy. See
   centred on the job's own means in `SizingModel.fit`. Pooling looks simpler
   and learns the opposite of the truth, because heavy jobs sit on big
   warehouses.
-- **A recommendation and an experiment stay separate outputs.** `CHANGE` needs
-  evidence; `EXPLORE_SIZE` is for when there is none yet.
+- **A recommendation and an experiment stay separate outputs.** `CHANGE` is
+  only ever to a size the job itself has run on; `EXPLORE_SIZE` is for a size
+  it has not. A precise fleet-wide curve is not evidence about one job.
 - **The model is rebuilt from `ADVISOR_JOB_RUNS` every pass.** No persisted
   model state. Keep it deterministic.
 - **Check the learner in the simulator** (`make advise-simulate`) after any

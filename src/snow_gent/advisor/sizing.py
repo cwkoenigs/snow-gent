@@ -24,10 +24,10 @@ Three decisions in the model design that are easy to undo by accident:
    constant shift, which is what makes a linear model adequate.
 
 3. **A recommendation and an experiment are different outputs.** "Move to
-   Small" is only issued for a size the model is confident about. "Try Small
-   once" is issued when the *optimistic* estimate looks good but the evidence
-   is thin. Merging the two would mean either never exploring or recommending
-   on a guess.
+   Small" is only issued for a size this job has actually run on. "Try Small
+   once" is issued for a size it has not, when the *optimistic* estimate looks
+   good. Merging the two would mean either never exploring or recommending on
+   a guess.
 """
 
 from __future__ import annotations
@@ -268,7 +268,15 @@ class SizingModel:
             # Ties go to the size closest to where the job already runs.
             return min(sizes, key=lambda s: (score(s), abs(s - current)))
 
-        confident = [s for s in candidates if estimates[s].width <= MAX_WIDTH_TO_RECOMMEND]
+        # A size can only be *recommended* if this job has actually run on it.
+        # The fleet-wide curve says how jobs scale on average, and jobs differ
+        # by a factor of several; using it to move a job to a size it has never
+        # touched would be a guess presented as a finding. What the fleet curve
+        # is good for is choosing which untried size is worth one trial, below.
+        confident = [
+            s for s in candidates
+            if s in stats.sizes and estimates[s].width <= MAX_WIDTH_TO_RECOMMEND
+        ]
         if current not in confident:
             confident.append(current)
         best = nearest(confident, lambda s: estimates[s].objective)
@@ -286,7 +294,7 @@ class SizingModel:
         # run on — an untested jump of several sizes is a gamble, not a trial.
         reachable = [
             s for s in candidates
-            if min(stats.sizes) - 1 <= s <= max(stats.sizes) + 1 and s not in confident
+            if min(stats.sizes) - 1 <= s <= max(stats.sizes) + 1 and s not in stats.sizes
         ]
         explore = None
         if reachable:

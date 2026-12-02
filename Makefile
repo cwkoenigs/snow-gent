@@ -113,6 +113,10 @@ console-api: ## Serve the console API on :8787 (reads the same .env as the agent
 console-web: ## Serve the console frontend on :5173, proxying /api to :8787
 	cd console/web && npm run dev
 
+.PHONY: console-demo
+console-demo: console-build ## Serve the console on :8787 from synthetic data (no connection)
+	cd console/api && uv run snow-gent-console --demo
+
 .PHONY: console-build
 console-build: ## Build the frontend so the API can serve it on its own
 	cd console/web && npm run build

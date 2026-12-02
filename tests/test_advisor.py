@@ -117,11 +117,13 @@ def test_a_job_that_does_not_scale_is_moved_down():
     """Mostly fixed overhead: a bigger warehouse buys almost nothing."""
     job = SimJob("p/wasteful/WH", work=40, overhead=120, scaling=0.1, gb=5, start_size=4)
     model = SizingModel(time_value_credits_per_hour=1.0)
-    model.fit(runs_for(job, [4, 3, 2, 4, 3, 2], 60))
+    # It has been tried on smaller sizes; its most recent run is on X-Large.
+    model.fit(runs_for(job, [2, 3, 4], 60))
 
     rec = model.recommend(job.key)
     assert rec.kind == "CHANGE"
-    assert size_index(rec.recommended_size) < 4
+    assert rec.current_size == SIZES[4]
+    assert rec.recommended_size == SIZES[2]
     assert rec.saving_fraction > 0.3
 
 
@@ -181,6 +183,37 @@ def test_a_job_seen_at_one_size_is_never_told_to_change():
     assert rec.kind == "KEEP"
     assert rec.recommended_size == SIZES[4]
     assert rec.saving_fraction == 0.0
+
+
+def test_a_well_known_fleet_curve_does_not_license_moving_an_untested_job():
+    """The case the single-job test above cannot see. Once many other jobs have
+    run at several sizes, the fleet-wide curve is known precisely — and it
+    would be easy to let that confidence stand in for evidence about *this*
+    job. It must not: jobs differ by a factor of several in how they scale."""
+    rng = random.Random(9)
+    log = []
+    for i in range(30):
+        other = SimJob(f"p/other{i}/WH", work=800, overhead=10, scaling=0.9, gb=20, start_size=3)
+        log += [other.run([2, 3, 4][n % 3], rng) for n in range(30)]
+    # Scales far worse than the fleet, and has only ever run on X-Large.
+    odd = SimJob("p/odd/WH", work=40, overhead=300, scaling=0.05, gb=5, start_size=4)
+    log += [odd.run(4, rng) for _ in range(40)]
+
+    model = SizingModel()
+    model.fit(log)
+    rec = model.recommend(odd.key)
+
+    assert rec.kind == "KEEP" and rec.recommended_size == SIZES[4]
+    assert rec.explore_size in (SIZES[3], SIZES[5], None)
+
+
+def test_a_size_is_only_recommended_after_the_job_has_run_on_it():
+    job = SimJob("p/wasteful/WH", work=40, overhead=120, scaling=0.1, gb=5, start_size=4)
+    model = SizingModel()
+    model.fit(runs_for(job, [4, 3], 40))
+
+    rec = model.recommend(job.key)
+    assert size_index(rec.recommended_size) in (3, 4)
 
 
 def test_experiments_stay_within_one_step_of_what_has_been_run():
@@ -303,7 +336,7 @@ def test_a_pass_records_itself_and_writes_recommendations(make_config, fake_db):
     rng = random.Random(3)
     rows = []
     for i in range(60):
-        size = [4, 3, 2][i % 3]
+        size = [2, 3, 4][i % 3]     # most recent run is on the largest
         obs = job.run(size, rng)
         rows.append(
             row(WAREHOUSE_SIZE=SIZES[size], EXECUTION_SECONDS=obs.seconds,
@@ -323,6 +356,23 @@ def test_a_pass_records_itself_and_writes_recommendations(make_config, fake_db):
 
     finish_sql, finish = db.executed[-1]
     assert "ADVISOR_PASSES" in finish_sql and finish["status"] == "OK"
+
+
+def test_a_failed_footprint_refresh_does_not_fail_the_pass(make_config, fake_db, monkeypatch):
+    """The map needs ACCESS_HISTORY, which not every account or role has. A
+    pass that produced recommendations is still a good pass."""
+    db = fake_db()
+    advisor = Advisor(db, make_config())
+
+    def broken():
+        raise RuntimeError("ACCESS_HISTORY requires Enterprise Edition")
+
+    monkeypatch.setattr(advisor.store, "refresh_footprint", broken)
+    summary = advisor.run()
+
+    assert "error" not in summary
+    assert summary["footprint_refreshed"] is False
+    assert db.executed[-1][1]["status"] == "OK"
 
 
 def test_a_failed_pass_is_recorded_not_raised(make_config, fake_db, monkeypatch):
@@ -371,12 +421,13 @@ def test_the_advisor_only_writes_to_its_own_tables(make_config, fake_db):
     pass_id = store.start_pass()
     store.ingest(7)
     store.load_runs()
+    store.refresh_footprint()
     store.finish_pass(pass_id, "OK", {})
 
     statements = [sql for sql, _ in db.executed + db.queries]
     assert statements
     for sql in statements:
-        target = re.search(r"\b(?:INSERT INTO|MERGE INTO|UPDATE)\s+(\S+)", sql)
+        target = re.search(r"\b(?:INSERT(?: OVERWRITE)? INTO|MERGE INTO|UPDATE)\s+(\S+)", sql)
         if target:
             assert ".ADVISOR_" in target.group(1), f"writes outside its tables: {target.group(1)}"
         assert not re.search(r"\b(ALTER|DROP|CREATE|GRANT|CALL)\b", sql, re.I)
