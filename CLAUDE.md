@@ -38,8 +38,18 @@ make console-image     # docker build (from the repo root — see below)
 make console-service   # create the console SPCS service (sql/07)
 ```
 
+The infrastructure monitor is a third, separate deliverable:
+
+```bash
+make monitor-verify    # render infra_monitor/v2 from monitor.yml, check, summarise
+make monitor-check     # ruff + pytest on infra_monitor/v2 (no connection)
+make monitor-sql       # apply as the connection's role; then make monitor-status
+make monitor-preview   # snapshot the live views into build/preview.html (local only)
+```
+
 Always run `make check` before finishing a change; run `make console-check` too
-if you touched `console/`.
+if you touched `console/`, and `make monitor-check` if you touched
+`infra_monitor/v2/`.
 
 ## Configuration lives in exactly one place
 
@@ -185,6 +195,35 @@ recommendations. A contextual bandit written from scratch, no numpy. See
   change to `bandit.py` or `sizing.py`. It is the only place a recommendation
   can be compared against the truth.
 - It is separate from the alerting loop: nothing in `runner.py` imports it.
+
+## The infrastructure monitor (`infra_monitor/v2/`)
+
+A Snowsight dashboard over views that `SETUP()` builds from whatever the current
+role can read, falling back source by source to an empty stub. See
+`infra_monitor/v2/README.md`. `infra_monitor/` itself (v1) is the original
+sample; leave it as reference. Its invariants:
+
+- **`monitor.yml` is the only place** identifiers, windows and thresholds live;
+  `catalog/*.yml` holds one file per view. Never edit `build/`, and never keep
+  an edit made to the dashboard in Snowsight — port it into `imon/dashboard.py`.
+- **Candidate SQL is compiled into `SETUP()`, never read from a table.** The
+  procedure runs with the caller's (usually admin) rights and executes that
+  text; a writable candidates table is a way to run SQL as an admin.
+  `test_setup_never_reads_sql_from_a_permanent_table` pins it.
+- **Every view declares its columns once.** The STUB is generated from them,
+  and `SETUP()` rejects a candidate that builds with different columns.
+- **Fallback windows are clamped and reported**, not hidden: `max_days` per
+  source, `V_BUILD_STATUS.WINDOW_DAYS` per view. Never put a window in a view
+  name.
+- **Tiles fail closed.** A tile that would claim something false over an
+  empty view (zero reads → cleanup candidate) is gated on the view having
+  rows — not on its source, since a source can be readable and empty.
+- **Separate from the agent.** Nothing in `src/` imports it and neither image
+  contains it. `imon/render.py` mirrors `snow_gent/render.py` deliberately: it
+  is the first piece to extract when the shared framework is pulled out.
+
+The `configure-infra-monitor` and `add-monitor-view` skills walk through setup
+and extension.
 
 ## Conventions
 

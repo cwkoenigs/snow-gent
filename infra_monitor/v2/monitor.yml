@@ -1,0 +1,81 @@
+# ---------------------------------------------------------------------------
+# infra_monitor v2 — the single source of truth.
+#
+# Every identifier, window and threshold the monitor uses is declared here once.
+# The SQL under sql/*.sql.tmpl, the candidate SQL in catalog/*.yml, and the
+# Snowsight dashboard are all rendered from this file:
+#
+#     make monitor-render      ->  infra_monitor/v2/build/
+#     make monitor-verify      ->  render, then print what will be built
+#
+# To (re)generate this file against a real account — discovering what exists
+# rather than guessing — run the `configure-infra-monitor` skill.
+#
+# Identifiers are UPPERCASE unquoted names. Snowflake uppercases unquoted
+# identifiers, and the procedure compares names against INFORMATION_SCHEMA, so a
+# lowercase value here would render valid SQL that silently matches nothing.
+# ---------------------------------------------------------------------------
+
+monitor:
+  database: INFRA_MONITOR
+  schema: CORE
+
+scope:
+  # Databases the per-database INFORMATION_SCHEMA fallback never scans.
+  # SNOWFLAKE is always excluded and need not be listed.
+  exclude_databases: []
+
+# How far back each history view looks. A fallback source with a shorter
+# retention (INFORMATION_SCHEMA table functions keep ~7 days) is clamped to what
+# it can serve, and V_BUILD_STATUS.WINDOW_DAYS reports the window actually used.
+windows:
+  cost_days: 30     # V_WAREHOUSE_CREDITS_DAILY
+  query_days: 30    # V_QUERY_HEALTH_DAILY
+  task_days: 7      # V_TASK_RUNS
+  usage_days: 30    # V_OBJECT_USAGE (reads per object; cleanup candidates)
+
+# Table freshness bands, in days since last change. Must be increasing.
+freshness:
+  fresh_days: 1
+  recent_days: 7
+  aging_days: 30
+
+security:
+  # Roles that count as "admin" for the MFA and ownership checks.
+  admin_roles: [ACCOUNTADMIN, SECURITYADMIN, ORGADMIN, USERADMIN, SYSADMIN]
+  # A user with no successful login in this many days is flagged dormant.
+  dormant_days: 90
+
+layers:
+  # Functional layer per DATABASE.SCHEMA. First match by priority wins.
+  # PATTERN is a full-match regex against UPPER('<DATABASE>.<SCHEMA>').
+  # A rule for the monitor's own database (-> 6-OPS) is added automatically, so
+  # renaming monitor.database cannot leave the monitor classifying itself wrong.
+  #
+  # Generic defaults, fitted to this account's schema names on 2026-12-02 with
+  # `imon classify` (configure-infra-monitor skill). FARM_DATA.PUBLIC is left
+  # unclassified on purpose: it holds no tables, and a rule would be a guess.
+  rules:
+    - {priority: 10, layer: 0-SYSTEM,      pattern: '^SNOWFLAKE(_SAMPLE_DATA)?[.].*'}
+    - {priority: 12, layer: 0-SYSTEM,      pattern: '.*[.]INFORMATION_SCHEMA'}
+    # Database-level conventions for this account, ahead of the schema-name
+    # rules below so a whole tool database lands in one layer.
+    - {priority: 15, layer: 6-OPS,         pattern: '^SNOWCUFFS[.].*'}   # dev tooling: audit, code index, db context
+    - {priority: 20, layer: 5-SANDBOX,     pattern: '^USER[$].*'}
+    - {priority: 25, layer: 5-SANDBOX,     pattern: '(^|.*[._])(DEV|SANDBOX|TEST|TST|TMP|TEMP|SCRATCH|PLAYGROUND|POC|DEMO)([._0-9].*|$)'}
+    - {priority: 30, layer: 1-RAW,         pattern: '(^|.*[._])(RAW|LANDING|LAND|BRONZE|INGEST|SRC|SOURCE|EXT|EXTERNAL)([._].*|$)'}
+    - {priority: 40, layer: 2-STAGING,     pattern: '(^|.*[._])(STG|STAGE|STAGING|SILVER|INT|INTERMEDIATE|TRANSFORM|CLEAN|PREP)([._].*|$)'}
+    - {priority: 50, layer: 3-CURATED,     pattern: '(^|.*[._])(MART|MARTS|GOLD|CURATED|DW|EDW|CORE|DIM|DIMS|FACT|FACTS|MODEL)([._].*|$)'}
+    - {priority: 60, layer: 4-CONSUMPTION, pattern: '(^|.*[._])(BI|REPORT|REPORTING|SEMANTIC|ANALYTICS|DASH|AGG|PUBLISH|SERVING|APP|APPS)([._].*|$)'}
+    - {priority: 70, layer: 6-OPS,         pattern: '(^|.*[._])(ADMIN|MONITOR|MONITORING|OBSERVABILITY|AUDIT|LOG|LOGS|UTIL|OPS)([._].*|$)'}
+
+schedule:
+  # Rebuild daily so the monitor follows grant changes. Off by default: a task
+  # runs as its owner role and spends warehouse credits, so turning it on is a
+  # decision, not a side effect of installing a dashboard.
+  enabled: false
+  warehouse: COMPUTE_WH
+  cron: 0 6 * * * UTC
+
+dashboard:
+  title: Snowflake Infrastructure Monitor

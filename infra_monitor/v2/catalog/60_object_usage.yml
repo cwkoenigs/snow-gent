@@ -1,0 +1,23 @@
+# v1 called this V_OBJECT_USAGE_30D; renamed for the same reason as V_TASK_RUNS.
+name: V_OBJECT_USAGE
+order: 60
+purpose: Reads, distinct users and last access per object (value; cleanup candidates).
+window: windows.usage_days
+# ACCESS_HISTORY has a second requirement the default hint would not mention.
+upgrade_hint: "ACCESS_HISTORY needs Enterprise Edition or higher, and GRANT IMPORTED PRIVILEGES ON DATABASE SNOWFLAKE TO ROLE {ROLE}"
+columns:
+  - {name: OBJECT_FQN, type: STRING}
+  - {name: OBJECT_DOMAIN, type: STRING}
+  - {name: READS, type: NUMBER}
+  - {name: USERS, type: NUMBER}
+  - {name: LAST_ACCESS, type: TIMESTAMP_LTZ}
+candidates:
+  - source: ACCOUNT_USAGE
+    max_days: 365
+    sql: |
+      SELECT f.value:"objectName"::STRING AS OBJECT_FQN, f.value:"objectDomain"::STRING AS OBJECT_DOMAIN,
+             COUNT(DISTINCT a.QUERY_ID) AS READS, COUNT(DISTINCT a.USER_NAME) AS USERS,
+             MAX(a.QUERY_START_TIME) AS LAST_ACCESS
+      FROM SNOWFLAKE.ACCOUNT_USAGE.ACCESS_HISTORY a, LATERAL FLATTEN(a.BASE_OBJECTS_ACCESSED) f
+      WHERE a.QUERY_START_TIME >= DATEADD(day, -<% window_days %>, CURRENT_TIMESTAMP())
+      GROUP BY 1, 2

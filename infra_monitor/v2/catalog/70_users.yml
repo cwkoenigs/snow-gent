@@ -1,0 +1,23 @@
+name: V_USERS
+order: 70
+purpose: Users with type, MFA, password, last login and admin roles held (security).
+columns:
+  - {name: USER_NAME, type: STRING}
+  - {name: USER_TYPE, type: STRING}
+  - {name: DISABLED, type: BOOLEAN}
+  - {name: HAS_PASSWORD, type: BOOLEAN}
+  - {name: HAS_MFA, type: BOOLEAN}
+  - {name: LAST_SUCCESS_LOGIN, type: TIMESTAMP_LTZ}
+  - {name: DEFAULT_ROLE, type: STRING}
+  - {name: ADMIN_ROLES, type: STRING}
+candidates:
+  - source: ACCOUNT_USAGE
+    sql: |
+      SELECT u.NAME AS USER_NAME, COALESCE(u.TYPE, 'PERSON') AS USER_TYPE, u.DISABLED::BOOLEAN AS DISABLED,
+             u.HAS_PASSWORD, u.HAS_MFA, u.LAST_SUCCESS_LOGIN, u.DEFAULT_ROLE, a.ADMIN_ROLES
+      FROM SNOWFLAKE.ACCOUNT_USAGE.USERS u
+      LEFT JOIN (SELECT GRANTEE_NAME, LISTAGG(DISTINCT ROLE, ', ') AS ADMIN_ROLES
+                 FROM SNOWFLAKE.ACCOUNT_USAGE.GRANTS_TO_USERS
+                 WHERE DELETED_ON IS NULL AND ROLE IN (<% security.admin_roles_sql %>)
+                 GROUP BY 1) a ON a.GRANTEE_NAME = u.NAME
+      WHERE u.DELETED_ON IS NULL

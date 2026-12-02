@@ -1,0 +1,27 @@
+-- Rendered from infra_monitor/v2/monitor.yml by `python -m imon render`. Do not edit:
+-- change monitor.yml and re-render. Idempotent; safe to re-run.
+--
+-- Run as the role you want to monitor AS. Every view is built from what that
+-- role can read, and is owned by it.
+
+CREATE DATABASE IF NOT EXISTS <% monitor.database %>;
+CREATE SCHEMA IF NOT EXISTS <% monitor.fqn %>;
+
+-- Functional-layer taxonomy, first match by PRIORITY wins. PATTERN is matched
+-- (RLIKE, full match) against UPPER('<DATABASE>.<SCHEMA>'). Replaced wholesale on
+-- every apply: monitor.yml is the only place rules live. (v1 kept IS_CUSTOM rows
+-- here; move any into monitor.yml before applying v2 over a v1 install.)
+CREATE OR REPLACE TABLE <% monitor.fqn %>.LAYER_RULES AS
+SELECT column1::NUMBER AS PRIORITY, column2::STRING AS PATTERN, column3::STRING AS LAYER
+FROM VALUES
+<% layers.values_sql %>;
+
+-- Which source each view resolved to, per SETUP() run.
+CREATE TABLE IF NOT EXISTS <% monitor.fqn %>.BUILD_LOG (
+    VIEW_NAME STRING, SOURCE_USED STRING, FALLBACK_REASONS STRING,
+    BUILT_BY_ROLE STRING, ACCOUNT_NAME STRING, BUILT_AT TIMESTAMP_LTZ);
+-- Columns v2 added. Added rather than declared above so a v1 BUILD_LOG upgrades
+-- in place instead of failing every insert SETUP() makes.
+ALTER TABLE <% monitor.fqn %>.BUILD_LOG ADD COLUMN IF NOT EXISTS WINDOW_DAYS NUMBER;
+ALTER TABLE <% monitor.fqn %>.BUILD_LOG ADD COLUMN IF NOT EXISTS BEST_SOURCE STRING;
+ALTER TABLE <% monitor.fqn %>.BUILD_LOG ADD COLUMN IF NOT EXISTS UPGRADE_HINT STRING;

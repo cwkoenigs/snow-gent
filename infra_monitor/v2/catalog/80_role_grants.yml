@@ -1,0 +1,26 @@
+name: V_ROLE_GRANTS
+order: 80
+purpose: Privileges, owned objects, inherited roles and users per role (security; ownership).
+columns:
+  - {name: ROLE_NAME, type: STRING}
+  - {name: PRIVILEGES, type: NUMBER}
+  - {name: OWNED_OBJECTS, type: NUMBER}
+  - {name: INHERITED_ROLES, type: NUMBER}
+  - {name: USERS, type: NUMBER}
+  - {name: IS_ADMIN_ROLE, type: BOOLEAN}
+candidates:
+  - source: ACCOUNT_USAGE
+    sql: |
+      WITH r AS (
+          SELECT GRANTEE_NAME AS ROLE_NAME, COUNT(*) AS PRIVILEGES,
+                 COUNT_IF(PRIVILEGE = 'OWNERSHIP') AS OWNED_OBJECTS,
+                 COUNT_IF(GRANTED_ON = 'ROLE' AND PRIVILEGE = 'USAGE') AS INHERITED_ROLES
+          FROM SNOWFLAKE.ACCOUNT_USAGE.GRANTS_TO_ROLES
+          WHERE DELETED_ON IS NULL AND GRANTED_TO = 'ROLE'
+          GROUP BY 1),
+      u AS (
+          SELECT ROLE, COUNT(DISTINCT GRANTEE_NAME) AS USERS
+          FROM SNOWFLAKE.ACCOUNT_USAGE.GRANTS_TO_USERS WHERE DELETED_ON IS NULL GROUP BY 1)
+      SELECT r.ROLE_NAME, r.PRIVILEGES, r.OWNED_OBJECTS, r.INHERITED_ROLES, COALESCE(u.USERS, 0) AS USERS,
+             r.ROLE_NAME IN (<% security.admin_roles_sql %>) AS IS_ADMIN_ROLE
+      FROM r LEFT JOIN u ON u.ROLE = r.ROLE_NAME

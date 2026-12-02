@@ -1,0 +1,23 @@
+name: V_WAREHOUSE_CREDITS_DAILY
+order: 20
+purpose: Credits used per warehouse per day (cost).
+window: windows.cost_days
+columns:
+  - {name: DAY, type: DATE}
+  - {name: WAREHOUSE_NAME, type: STRING}
+  - {name: CREDITS, type: 'NUMBER(38,9)'}   # quoted: a bare comma splits a YAML flow mapping
+candidates:
+  - source: ACCOUNT_USAGE
+    max_days: 365
+    sql: |
+      SELECT TO_DATE(START_TIME) AS DAY, WAREHOUSE_NAME, SUM(CREDITS_USED) AS CREDITS
+      FROM SNOWFLAKE.ACCOUNT_USAGE.WAREHOUSE_METERING_HISTORY
+      WHERE START_TIME >= DATEADD(day, -<% window_days %>, CURRENT_DATE())
+      GROUP BY 1, 2
+  - source: INFO_SCHEMA_FUNCTION
+    max_days: 180   # the table function serves the last 6 months
+    sql: |
+      SELECT TO_DATE(START_TIME) AS DAY, WAREHOUSE_NAME, SUM(CREDITS_USED) AS CREDITS
+      FROM TABLE(<% monitor.database %>.INFORMATION_SCHEMA.WAREHOUSE_METERING_HISTORY(
+             DATEADD('day', -<% window_days %>, CURRENT_DATE())))
+      GROUP BY 1, 2

@@ -1,0 +1,40 @@
+# v1 called this V_TASK_RUNS_7D. The window is configurable now, and a view
+# named _7D that holds 14 days is exactly the plausible-but-wrong kind of value
+# this layout exists to prevent; the window it actually covers is reported in
+# V_BUILD_STATUS.WINDOW_DAYS instead.
+name: V_TASK_RUNS
+order: 40
+purpose: Runs, failures and last error per task (health).
+window: windows.task_days
+columns:
+  - {name: TASK_FQN, type: STRING}
+  - {name: DATABASE_NAME, type: STRING}
+  - {name: RUNS, type: NUMBER}
+  - {name: FAILURES, type: NUMBER}
+  - {name: LAST_RUN, type: TIMESTAMP_LTZ}
+  - {name: LAST_STATE, type: STRING}
+  - {name: LAST_ERROR, type: STRING}
+candidates:
+  - source: ACCOUNT_USAGE
+    max_days: 365
+    sql: |
+      SELECT DATABASE_NAME || '.' || SCHEMA_NAME || '.' || NAME AS TASK_FQN, DATABASE_NAME,
+             COUNT(*) AS RUNS, COUNT_IF(STATE = 'FAILED') AS FAILURES,
+             MAX(COMPLETED_TIME) AS LAST_RUN, MAX_BY(STATE, SCHEDULED_TIME) AS LAST_STATE,
+             MAX_BY(ERROR_MESSAGE, IFF(STATE = 'FAILED', SCHEDULED_TIME, NULL)) AS LAST_ERROR
+      FROM SNOWFLAKE.ACCOUNT_USAGE.TASK_HISTORY
+      WHERE SCHEDULED_TIME >= DATEADD(day, -<% window_days %>, CURRENT_TIMESTAMP())
+      GROUP BY 1, 2
+  # The table function only serves the last 7 days. One day short of that, so
+  # the boundary can never fail the probe and drop the view to a STUB.
+  - source: INFO_SCHEMA_PER_DB
+    max_days: 6
+    sql: |
+      SELECT DATABASE_NAME || '.' || SCHEMA_NAME || '.' || NAME AS TASK_FQN, DATABASE_NAME,
+             COUNT(*) AS RUNS, COUNT_IF(STATE = 'FAILED') AS FAILURES,
+             MAX(COMPLETED_TIME) AS LAST_RUN, MAX_BY(STATE, SCHEDULED_TIME) AS LAST_STATE,
+             MAX_BY(ERROR_MESSAGE, IFF(STATE = 'FAILED', SCHEDULED_TIME, NULL)) AS LAST_ERROR
+      FROM TABLE({DB}.INFORMATION_SCHEMA.TASK_HISTORY(
+             SCHEDULED_TIME_RANGE_START => DATEADD('day', -<% window_days %>, CURRENT_TIMESTAMP()),
+             RESULT_LIMIT => 10000))
+      GROUP BY 1, 2

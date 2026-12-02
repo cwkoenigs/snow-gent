@@ -1,0 +1,14 @@
+-- Rendered from infra_monitor/v2/monitor.yml by `python -m imon render`. Do not edit.
+--
+-- Daily rebuild, so the monitor follows grant changes. Controlled by
+-- schedule.enabled: when false the task lines render commented out, showing
+-- exactly what enabling it would create. The task runs SETUP() as the task's
+-- owner role, so create it as the role you monitor as.
+
+<% schedule.disabled_prefix %>SELECT 'schedule.enabled is false in monitor.yml; no task created' AS NOTE;
+
+<% schedule.prefix %>CREATE OR REPLACE TASK <% monitor.fqn %>.REBUILD_DAILY
+<% schedule.prefix %>    WAREHOUSE = <% schedule.warehouse %>
+<% schedule.prefix %>    SCHEDULE = 'USING CRON <% schedule.cron %>'
+<% schedule.prefix %>AS CALL <% monitor.fqn %>.SETUP();
+<% schedule.prefix %>ALTER TASK <% monitor.fqn %>.REBUILD_DAILY RESUME;
