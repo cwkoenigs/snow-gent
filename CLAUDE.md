@@ -103,7 +103,24 @@ platform. `test_agent_contract.py` and `test_agent_loop.py` pin this.
 
 **Tool results must be bounded.** `_truncate_rows` in `tools.py` exists because
 one unbounded `SELECT` in a busy window will blow the context and kill the loop
-mid-decision.
+mid-decision. The same goes for what the harness itself feeds in: samples are
+clipped in `collect.py`, and anything written to a VARIANT column goes through
+`bounded_json` — never `json.dumps(x)[:n]`, which cuts mid-token and fails the
+insert.
+
+**The agent does not monitor itself.** Its statements carry `QUERY_TAG` and are
+excluded from the `query_history` collector; its own service's logs are excluded
+from the `event_table` collector. Without that, one failed cycle becomes the
+next cycle's input. Do not "fix" the exclusion to see more errors.
+
+**One group cannot take down a cycle.** `run_once` contains failures per group,
+and everything in `_normalise_decision` and `ToolRegistry.call` is written to
+survive a model that returns the wrong type. Model output is never trusted to
+have the shape the contract asks for. `test_run_loop.py` and
+`test_agent_contract.py` pin it.
+
+**Model-supplied numbers go through `clamp`.** `min(max(float(x), lo), hi)`
+passes NaN straight through, and NaN compares False against every threshold.
 
 ## The operations console (`console/`)
 

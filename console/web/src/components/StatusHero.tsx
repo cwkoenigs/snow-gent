@@ -14,10 +14,11 @@ const STATE_STYLE: Record<HealthState, { color: string; icon: string; label: str
 interface Props {
   health: Health
   agentStatus: AgentStatus | null
+  probeConfigured: boolean
   lastRunAt: string | null
 }
 
-export function StatusHero({ health, agentStatus, lastRunAt }: Props) {
+export function StatusHero({ health, agentStatus, probeConfigured, lastRunAt }: Props) {
   const style = STATE_STYLE[health.state] ?? STATE_STYLE.unknown
   const ago = secondsAgo(health.seconds_since_last_run)
   const started = parseUtc(agentStatus?.started_at)
@@ -44,7 +45,11 @@ export function StatusHero({ health, agentStatus, lastRunAt }: Props) {
           last cycle {stamp(parseUtc(lastRunAt))}
           {agentStatus?.total_runs != null ? ` · ${agentStatus.total_runs} runs this process` : ''}
           {started ? ` · up since ${stamp(started)}` : ''}
-          {agentStatus == null ? ' · service probe not configured' : ''}
+          {agentStatus == null
+            ? probeConfigured
+              ? ' · agent status endpoint not answering'
+              : ' · service probe not configured'
+            : ''}
         </div>
       </div>
     </div>

@@ -25,6 +25,9 @@ export interface Totals {
   total_runs: number | null
   failed_runs: number | null
   alerts_sent: number | null
+  alerts_delivered?: number | null
+  alerts_undelivered?: number | null
+  alerts_dry_run?: number | null
   groups_considered: number | null
   last_run_at: string | null
   avg_duration_ms: number | null
@@ -96,6 +99,7 @@ export interface Dashboard {
   config: PublicConfig
   health: Health
   agent_status: AgentStatus | null
+  agent_status_configured?: boolean
   totals: Totals
   runs: Run[]
   episode_mix: MixRow[]

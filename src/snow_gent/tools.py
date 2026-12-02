@@ -19,7 +19,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-from .config import Config
+from .config import Config, clamp
 from .db import Db
 from .memory import Memory
 from .skills import SkillLibrary
@@ -64,6 +64,14 @@ class ToolRegistry:
                 "error": f"unknown tool {name!r}",
                 "available_tools": sorted(self._tools),
             }
+        if not isinstance(args, dict):
+            # A model that sends `"args": ["x"]` or `"args": "x"` must get an
+            # error it can correct, not an AttributeError that takes the whole
+            # cycle down with it.
+            return {
+                "error": "args must be a JSON object of named parameters",
+                "parameters": tool.parameters,
+            }
         missing = [p for p in tool.required if p not in args or args[p] in (None, "")]
         if missing:
             return {"error": f"missing required argument(s): {missing}"}
@@ -93,7 +101,7 @@ def build_registry(
         """Read-only SQL. Two layers of defence, because one is never enough:
         the statement validator here, and the fact that SNOW_GENT_ROLE holds no
         write grants on anything outside its own schema."""
-        rows = db.query_readonly(sql, limit=min(int(limit), 500))
+        rows = db.query_readonly(sql, limit=min(max(int(limit), 1), 500))
         return {"row_count": len(rows), "rows": _truncate_rows(rows)}
 
     registry.register(
@@ -143,7 +151,11 @@ def build_registry(
 
     def recent_episodes(fingerprint: str = "", hours: int = 168, limit: int = 10) -> Any:
         clauses = ["CREATED_AT > DATEADD('hour', -%(hours)s, SYSDATE())"]
-        params: dict[str, Any] = {"hours": int(hours)}
+        params: dict[str, Any] = {"hours": max(int(hours), 1)}
+        # Bounded in SQL, not only by _truncate_rows: the model chooses this
+        # number, and "limit": 1000000 should not fetch a million rows just to
+        # discard all but fifty of them.
+        limit = min(max(int(limit), 1), 50)
         if fingerprint:
             clauses.append("FINGERPRINT = %(fp)s")
             params["fp"] = fingerprint
@@ -179,7 +191,9 @@ def build_registry(
     )
 
     def search_memory(query: str, limit: int = 5) -> Any:
-        lessons = memory.recall(query, limit=int(limit))
+        # Clamped because every lesson returned lands in the prompt and has its
+        # HIT_COUNT bumped; an unbounded limit would do both to the whole table.
+        lessons = memory.recall(str(query), limit=min(max(int(limit), 1), 20))
         return {"lesson_count": len(lessons), "lessons": [ls.to_prompt() for ls in lessons]}
 
     registry.register(
@@ -232,7 +246,7 @@ def build_registry(
             lesson=lesson,
             rationale=rationale,
             source="agent",
-            confidence=min(max(float(confidence), 0.1), 0.8),
+            confidence=clamp(confidence, 0.1, 0.8, default=0.5),
         )
 
     registry.register(

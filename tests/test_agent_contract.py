@@ -151,3 +151,71 @@ def test_extract_handles_nested_objects():
 def test_extract_raises_on_no_json():
     with pytest.raises(ValueError):
         extract_json("I could not decide.")
+
+
+# -- malformed fields must cost the field, never the cycle --------------------
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf"), "nan", "inf", True])
+def test_non_finite_confidence_is_replaced(group, lessons, bad):
+    """NaN compares False against everything, so `confidence < floor` lets it
+    through. Python's JSON parser accepts NaN, so a model can return one."""
+    out = _normalise_decision({"action": "SUPPRESS", "confidence": bad}, group, lessons)
+    assert out["confidence"] == 0.5
+
+
+def test_nan_confidence_survives_a_round_trip_through_the_parser(group, lessons):
+    reply = extract_json('{"decision": {"action": "SUPPRESS", "confidence": NaN}}')
+    out = _normalise_decision(reply["decision"], group, lessons)
+    assert out["confidence"] == out["confidence"], "confidence is NaN"
+
+
+@pytest.mark.parametrize("bad", [3, "L-1", {"L-1": True}, 1.5, True])
+def test_non_list_lessons_used_does_not_raise(group, lessons, bad):
+    """This function runs outside the loop's try/except: a TypeError here used
+    to abort the whole cycle, not just this decision."""
+    out = _normalise_decision({"action": "WATCH", "lessons_used": bad}, group, lessons)
+    assert out["lessons_used"] == []
+
+
+@pytest.mark.parametrize("bad", [7, {"step": "one"}, 2.5, True])
+def test_non_list_recommended_actions_does_not_raise(group, lessons, bad):
+    out = _normalise_decision({"recommended_actions": bad}, group, lessons)
+    assert out["recommended_actions"] == []
+
+
+@pytest.mark.parametrize("bad", [float("inf"), float("nan"), [24], {"hours": 24}])
+def test_unusable_suppress_hours_falls_back_to_none(group, lessons, bad):
+    """int(float('inf')) raises OverflowError, which was not caught."""
+    assert _normalise_decision({"suppress_hours": bad}, group, lessons)["suppress_hours"] is None
+
+
+def test_title_is_collapsed_to_one_line(group, lessons):
+    """The title becomes an email subject."""
+    raw = {"title": "Ingestion down\r\nBcc: someone@else\n\n now"}
+    out = _normalise_decision(raw, group, lessons)
+    assert "\n" not in out["title"] and "\r" not in out["title"]
+    assert out["title"] == "Ingestion down Bcc: someone@else now"
+
+
+def test_null_text_fields_do_not_become_the_string_none(group, lessons):
+    raw = {"title": None, "summary": None, "likely_cause": None}
+    out = _normalise_decision(raw, group, lessons)
+    assert out["title"] == group.sample_message[:120]
+    assert out["summary"] == ""
+    assert out["likely_cause"] == "unknown"
+
+
+def test_extract_prefers_the_whole_reply_over_a_fence_inside_it():
+    """A clean JSON reply whose text quotes a fenced snippet. Stripping to the
+    fence first discarded the valid object and kept the snippet."""
+    text = (
+        '{"decision": {"action": "WATCH", "recommended_actions": '
+        '["Run ```sql\\nSELECT 1\\n``` to confirm"]}}'
+    )
+    assert extract_json(text)["decision"]["action"] == "WATCH"
+
+
+def test_extract_prefers_the_fenced_object_over_braces_in_prose():
+    text = 'I considered {"action": "ALERT"} but settled on:\n```json\n{"action": "WATCH"}\n```'
+    assert extract_json(text) == {"action": "WATCH"}

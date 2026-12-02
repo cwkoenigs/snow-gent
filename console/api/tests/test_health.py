@@ -74,3 +74,68 @@ def test_cycles_over_the_interval_budget_are_flagged():
     health = _derive_health(runs, INTERVAL)
     assert health["state"] == "warning"
     assert health["overruns"] == 1
+
+
+# -- RUNNING rows: the runner writes one at the start of every cycle -----------
+
+
+def test_a_cycle_in_flight_does_not_hide_a_failure_streak():
+    """RUNNING is "no verdict yet", not "succeeded". Reading it as a success
+    flipped a constantly-failing agent to healthy for the length of each cycle."""
+    runs = [
+        _run(minutes_ago=20, status="FAILED"),
+        _run(minutes_ago=15, status="FAILED"),
+        _run(minutes_ago=10, status="FAILED"),
+        _run(minutes_ago=0.2, status="RUNNING", duration_ms=None),
+    ]
+    health = _derive_health(runs, INTERVAL)
+    assert health["state"] == "degraded"
+    assert health["consecutive_failures"] == 3
+
+
+def test_a_healthy_agent_mid_cycle_is_still_ok():
+    runs = [
+        _run(minutes_ago=10),
+        _run(minutes_ago=5),
+        _run(minutes_ago=0.2, status="RUNNING", duration_ms=None),
+    ]
+    assert _derive_health(runs, INTERVAL)["state"] == "ok"
+
+
+def test_a_cycle_that_never_finished_is_not_healthy():
+    """An older RUNNING row means the process died mid-cycle. It was counted
+    nowhere, so a killed-and-restarted agent read as clean."""
+    runs = [
+        _run(minutes_ago=20),
+        _run(minutes_ago=15, status="RUNNING", duration_ms=None),
+        _run(minutes_ago=10),
+        _run(minutes_ago=1),
+    ]
+    health = _derive_health(runs, INTERVAL)
+    assert health["state"] == "warning"
+    assert "never finished" in health["reason"]
+
+
+def test_an_abandoned_cycle_counts_toward_a_failure_streak():
+    runs = [
+        _run(minutes_ago=20, status="FAILED"),
+        _run(minutes_ago=15, status="RUNNING", duration_ms=None),
+        _run(minutes_ago=10, status="FAILED"),
+        _run(minutes_ago=1, status="FAILED"),
+    ]
+    health = _derive_health(runs, INTERVAL)
+    assert health["state"] == "degraded"
+    assert health["consecutive_failures"] == 4
+
+
+def test_only_an_unfinished_cycle_is_unknown_not_ok():
+    """Same rule as the empty window: nothing has completed yet."""
+    runs = [_run(minutes_ago=0.2, status="RUNNING", duration_ms=None)]
+    assert _derive_health(runs, INTERVAL)["state"] == "unknown"
+
+
+def test_a_cycle_running_past_its_interval_is_flagged():
+    runs = [_run(minutes_ago=10), _run(minutes_ago=8, status="RUNNING", duration_ms=None)]
+    health = _derive_health(runs, INTERVAL)
+    assert health["state"] == "warning"
+    assert health["overruns"] == 1

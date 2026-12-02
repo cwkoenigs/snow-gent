@@ -55,7 +55,10 @@ function series(runs: Run[], pick: (run: Run) => number | null): Point[] {
   return runs
     .map((run) => {
       const at = parseUtc(run.started_at)
-      return at ? { t: at, v: Number(pick(run) ?? 0) } : null
+      const value = pick(run)
+      // A cycle still RUNNING has no duration or counts yet. That is unknown,
+      // not zero: plotting it drew every chart diving to 0 at its right edge.
+      return at && value != null ? { t: at, v: Number(value) } : null
     })
     .filter((point): point is Point => point !== null)
 }
@@ -85,6 +88,12 @@ export default function App() {
   const totals = data?.totals
   const config = data?.config
   const failed = Number(totals?.failed_runs ?? 0)
+  const totalRuns = Number(totals?.total_runs ?? 0)
+  const undelivered = Number(totals?.alerts_undelivered ?? 0)
+  const dryRunAlerts = Number(totals?.alerts_dry_run ?? 0)
+  // Label charts from the snapshot on screen, not the button just pressed: if
+  // the new window's request fails, the old window's data is still showing.
+  const shownHours = data?.window_hours ?? hours
 
   return (
     <div className="app">
@@ -168,6 +177,7 @@ export default function App() {
           <StatusHero
             health={data.health}
             agentStatus={data.agent_status}
+            probeConfigured={data.agent_status_configured ?? false}
             lastRunAt={totals?.last_run_at ?? null}
           />
 
@@ -175,13 +185,27 @@ export default function App() {
             <StatTile
               label="Cycles run"
               value={compact(Number(totals?.total_runs ?? 0))}
-              note={failed > 0 ? `${exact(failed)} failed` : 'all succeeded'}
-              noteTone={failed > 0 ? 'default' : 'good'}
+              note={
+                totalRuns === 0
+                  ? 'no cycles in this window'
+                  : failed > 0
+                    ? `${exact(failed)} failed`
+                    : 'none failed'
+              }
+              noteTone={totalRuns > 0 && failed === 0 ? 'good' : 'default'}
             />
             <StatTile
               label="Alerts sent"
               value={compact(Number(totals?.alerts_sent ?? 0))}
-              note={config ? `cap ${config.max_alerts_per_run} per cycle` : undefined}
+              note={
+                undelivered > 0
+                  ? `${exact(undelivered)} failed to deliver`
+                  : dryRunAlerts > 0
+                    ? `${exact(dryRunAlerts)} dry run, not emailed`
+                    : config
+                      ? `cap ${config.max_alerts_per_run} per cycle`
+                      : undefined
+              }
               trend={alertPoints.map((point) => point.v)}
             />
             <StatTile
@@ -208,7 +232,7 @@ export default function App() {
               subtitle="Wall-clock time per monitoring cycle"
               seriesName="duration"
               points={durationPoints}
-              spanHours={hours}
+              spanHours={shownHours}
               formatValue={(value) => duration(value)}
               formatTick={axisDuration}
               tickSteps={TIME_STEPS_MS}
@@ -223,10 +247,10 @@ export default function App() {
             />
             <TimeSeries
               title="Alerts sent"
-              subtitle={`Summed per bucket across ${hours}h`}
+              subtitle={`Summed per bucket across ${shownHours}h`}
               seriesName="alerts"
               points={alertPoints}
-              spanHours={hours}
+              spanHours={shownHours}
               mode="column"
               integerTicks
               formatValue={(value) => exact(Math.round(value))}
@@ -236,7 +260,7 @@ export default function App() {
               subtitle="Distinct error signatures triaged per cycle"
               seriesName="groups"
               points={groupPoints}
-              spanHours={hours}
+              spanHours={shownHours}
               integerTicks
               formatValue={(value) => exact(Math.round(value))}
             />

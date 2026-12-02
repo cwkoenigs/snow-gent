@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -26,6 +27,16 @@ from .config import Config
 log = logging.getLogger(__name__)
 
 SPCS_TOKEN_PATH = Path("/snowflake/session/token")
+
+# Stamped on every statement this process runs. The query_history collector
+# uses it to leave the agent's own queries out of what it monitors — see
+# `_collect_query_history` for why that matters.
+QUERY_TAG = "snow-gent"
+
+# The longest any one statement may run. Nothing the agent issues legitimately
+# takes this long; a statement that does is stuck, and without a bound it holds
+# the single-threaded service loop forever while /healthz keeps answering "ok".
+STATEMENT_TIMEOUT_SECONDS = 600
 
 
 def _spcs_token() -> str | None:
@@ -61,6 +72,13 @@ def connect(cfg: Config) -> snowflake.connector.SnowflakeConnection:
         "warehouse": cfg.warehouse,
         "client_session_keep_alive": True,
         "application": "snow_gent",
+        # Bound connection attempts too: a login that never returns stalls the
+        # loop exactly as a stuck statement does.
+        "login_timeout": 60,
+        "session_parameters": {
+            "QUERY_TAG": QUERY_TAG,
+            "STATEMENT_TIMEOUT_IN_SECONDS": STATEMENT_TIMEOUT_SECONDS,
+        },
     }
 
     token = _spcs_token()
@@ -129,11 +147,19 @@ class Db:
             return row[0] if row else None
 
     def query_readonly(self, sql: str, limit: int = 200) -> list[dict]:
-        """Run a model-authored query after validating it is read-only."""
+        """Run a model-authored query after validating it is read-only.
+
+        Bounded twice. A LIMIT is appended when the statement does not already
+        end in one, so the warehouse does not compute rows nobody will read;
+        and `fetchmany` caps what crosses the wire regardless, because a LIMIT
+        the model wrote itself can be any number it likes.
+        """
         cleaned = _assert_single_select(sql)
-        if " limit " not in cleaned.lower():
-            cleaned = f"{cleaned.rstrip(';')}\nLIMIT {limit}"
-        return self.query(cleaned)
+        if not _TRAILING_LIMIT.search(cleaned):
+            cleaned = f"{cleaned}\nLIMIT {int(limit)}"
+        with self.conn.cursor(snowflake.connector.DictCursor) as cur:
+            cur.execute(cleaned)
+            return cur.fetchmany(int(limit))
 
     def close(self) -> None:
         try:
@@ -142,10 +168,43 @@ class Db:
             log.debug("error closing connection", exc_info=True)
 
 
+# Matches a LIMIT (or FETCH) clause that closes the *outer* statement. Anchored
+# to the end so a LIMIT inside a subquery or CTE does not count, and \b/\s
+# rather than a literal space so "...\nLIMIT 10" is recognised — models write
+# multi-line SQL, and appending a second LIMIT to it is a syntax error.
+_TRAILING_LIMIT = re.compile(
+    r"\b(?:limit\s+\d+(?:\s+offset\s+\d+)?"
+    r"|fetch\s+(?:first|next)?\s*\d+\s*(?:rows?)?(?:\s+only)?)\s*$",
+    re.IGNORECASE,
+)
+
 _FORBIDDEN = (
     "insert", "update", "delete", "merge", "truncate", "drop", "create", "alter",
     "grant", "revoke", "call", "execute", "copy", "put", "get", "remove", "undrop",
     "unset", "set", "use", "begin", "commit", "rollback",
+)
+
+_WHITESPACE = re.compile(r"\s+")
+
+# SYSTEM$ functions are callable from a plain SELECT, and many of them act:
+# SYSTEM$CANCEL_ALL_QUERIES, SYSTEM$ABORT_SESSION, SYSTEM$TASK_DEPENDENTS_ENABLE,
+# SYSTEM$PIPE_FORCE_RESUME. "The statement starts with SELECT" says nothing
+# about those. Allow the ones that only read and refuse the rest — an allowlist,
+# because Snowflake adds system functions faster than a denylist can track.
+_SYSTEM_FUNCTION = re.compile(r"system\$\w+", re.IGNORECASE)
+_READ_ONLY_SYSTEM_PREFIXES = ("system$get_", "system$explain_")
+_READ_ONLY_SYSTEM_FUNCTIONS = frozenset(
+    {
+        "system$clustering_depth",
+        "system$clustering_information",
+        "system$clustering_ratio",
+        "system$current_user_task_name",
+        "system$last_change_commit_time",
+        "system$pipe_status",
+        "system$stream_has_data",
+        "system$task_runtime_info",
+        "system$typeof",
+    }
 )
 
 
@@ -154,6 +213,8 @@ def _assert_single_select(sql: str) -> str:
 
     Deliberately strict rather than clever: comments are stripped, multiple
     statements are refused outright, and the first keyword must be SELECT/WITH.
+    Both checks below run on the exact text that is then executed, so there is
+    no second parser for a crafted string literal to disagree with.
     """
     stripped = _strip_comments(sql).strip().rstrip(";").strip()
     if not stripped:
@@ -166,10 +227,21 @@ def _assert_single_select(sql: str) -> str:
     if first not in {"select", "with"}:
         raise ValueError(f"only SELECT/WITH queries are allowed, got {first.upper()}")
 
-    lowered = f" {stripped.lower()} "
+    # Collapse every run of whitespace before the keyword scan. Matching on
+    # " word " alone let a keyword through when it was delimited by a newline
+    # or a tab instead of a space — which is how multi-line SQL is written.
+    lowered = f" {_WHITESPACE.sub(' ', stripped.lower())} "
     for word in _FORBIDDEN:
         if f" {word} " in lowered:
             raise ValueError(f"disallowed keyword in read-only query: {word.upper()}")
+
+    for match in _SYSTEM_FUNCTION.finditer(lowered):
+        name = match.group(0)
+        if name in _READ_ONLY_SYSTEM_FUNCTIONS or name.startswith(_READ_ONLY_SYSTEM_PREFIXES):
+            continue
+        raise ValueError(
+            f"{name.upper()} is not on the read-only allowlist for system functions"
+        )
 
     return stripped
 

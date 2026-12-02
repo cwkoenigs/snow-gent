@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .collect import SignalGroup
-from .config import Config
+from .config import Config, clamp
 from .cortex import Cortex
 from .memory import Lesson, Memory
 from .skills import SkillLibrary
@@ -96,8 +96,9 @@ To finish:
 Rules for the decision:
 - ALERT means a human is contacted now. Reserve it for things that are broken \
 and will not fix themselves.
-- SUPPRESS means known-benign; set `suppress_hours` to stop it recurring in the \
-window you expect the noise to last, or null for indefinite.
+- SUPPRESS means known-benign; set `suppress_hours` to how long you expect the \
+noise to last. A mute you write always expires: null, or anything longer than the \
+configured maximum, is shortened to that maximum.
 - WATCH means "real but not yet worth a page" — it is recorded and will be \
 reconsidered as it recurs. When genuinely uncertain, WATCH is the right answer, \
 not ALERT.
@@ -309,35 +310,48 @@ def _normalise_decision(
         log.warning("model returned unknown action %r; defaulting to WATCH", action)
         action = "WATCH"
 
+    # Every field below is read defensively. This function runs outside the
+    # loop's try/except, so a TypeError here does not degrade one decision — it
+    # aborts the cycle. A model that returns `"lessons_used": 3` must cost us
+    # that field, not the run.
     offered = {ls.lesson_id for ls in lessons}
-    claimed = raw.get("lessons_used") or []
+    claimed = raw.get("lessons_used")
+    if not isinstance(claimed, list):
+        claimed = []
     used = [lid for lid in claimed if isinstance(lid, str) and lid in offered]
     if len(used) != len(claimed):
         log.debug("dropped %d lesson id(s) that were never offered", len(claimed) - len(used))
 
-    try:
-        confidence = min(max(float(raw.get("confidence", 0.5)), 0.0), 1.0)
-    except (TypeError, ValueError):
-        confidence = 0.5
+    # NaN and infinity are valid in the JSON Python parses, and NaN compares
+    # False against everything — including the suppression confidence floor.
+    confidence = clamp(raw.get("confidence", 0.5), 0.0, 1.0, default=0.5)
 
     suppress_hours = raw.get("suppress_hours")
     if suppress_hours is not None:
         try:
             suppress_hours = max(int(suppress_hours), 1)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
+            # OverflowError: int(float("inf")). An unparseable duration falls
+            # back to None, which the runner clamps to the configured maximum.
             suppress_hours = None
 
-    steps = raw.get("recommended_actions") or []
+    steps = raw.get("recommended_actions")
     if isinstance(steps, str):
         steps = [steps]
+    elif not isinstance(steps, list):
+        steps = []
     steps = [str(s)[:500] for s in steps][:6]
+
+    # One line: the title becomes an email subject, and a newline in a subject
+    # is at best a rejected send and at worst a header the model wrote.
+    title = " ".join(str(raw.get("title") or "").split())[:300]
 
     return {
         "severity": severity,
         "action": action,
-        "title": str(raw.get("title", ""))[:300] or group.sample_message[:120],
-        "summary": str(raw.get("summary", ""))[:4000],
-        "likely_cause": str(raw.get("likely_cause", "unknown"))[:2000],
+        "title": title or " ".join(group.sample_message[:120].split()),
+        "summary": str(raw.get("summary") or "")[:4000],
+        "likely_cause": str(raw.get("likely_cause") or "unknown")[:2000],
         "recommended_actions": steps,
         "confidence": confidence,
         "lessons_used": used,

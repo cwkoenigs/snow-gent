@@ -108,7 +108,7 @@ console:
 
 behavior:
   poll_interval_seconds: 300
-  lookback_minutes: 15          # keep this above the poll interval
+  lookback_minutes: 15          # must cover the poll interval; the agent refuses to start otherwise
   max_iterations: 12            # tool-loop budget per error
   max_groups_per_run: 25        # bounds worst-case cost per cycle
   max_alerts_per_run: 5         # blast-radius cap during a broad outage

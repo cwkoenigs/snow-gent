@@ -128,13 +128,6 @@ def _derive_health(runs: list[dict], poll_interval_seconds: int) -> dict:
             "overruns": 0,
         }
 
-    consecutive = 0
-    for run in reversed(runs):
-        if run.get("status") == "FAILED":
-            consecutive += 1
-        else:
-            break
-
     last = runs[-1]
     started = last.get("started_at")
     seconds_since = None
@@ -142,9 +135,27 @@ def _derive_health(runs: list[dict], poll_interval_seconds: int) -> dict:
         # State tables are NTZ in UTC; compare against a UTC-naive now.
         seconds_since = (datetime.now(UTC).replace(tzinfo=None) - started).total_seconds()
 
+    # The runner writes RUNNING when a cycle starts and only its own finish
+    # clears it. So the newest RUNNING row is the cycle in flight — no verdict
+    # yet — and any older one never finished: the process died mid-cycle.
+    # Reading RUNNING as "not failed" let a failure streak show as healthy for
+    # the length of every cycle, and hid a killed cycle completely.
+    in_flight = last.get("status") == "RUNNING"
+    settled = runs[:-1] if in_flight else runs
+    abandoned = sum(1 for r in settled if r.get("status") == "RUNNING")
+
+    consecutive = 0
+    for run in reversed(settled):
+        if run.get("status") in ("FAILED", "RUNNING"):
+            consecutive += 1
+        else:
+            break
+
     # server.py warns when a cycle outlasts its interval — surface the same fact.
     budget_ms = poll_interval_seconds * 1000
-    overruns = sum(1 for r in runs if (r.get("duration_ms") or 0) > budget_ms)
+    overruns = sum(1 for r in settled if (r.get("duration_ms") or 0) > budget_ms)
+    if in_flight and seconds_since is not None and seconds_since > poll_interval_seconds:
+        overruns += 1
 
     if consecutive >= 3:
         state, reason = "degraded", f"{consecutive} consecutive failed cycles"
@@ -152,8 +163,14 @@ def _derive_health(runs: list[dict], poll_interval_seconds: int) -> dict:
         state, reason = "stalled", f"no cycle for {int(seconds_since)}s"
     elif consecutive:
         state, reason = "warning", f"{consecutive} failed cycle(s) since last success"
+    elif abandoned:
+        state, reason = "warning", f"{abandoned} cycle(s) started but never finished"
     elif overruns:
         state, reason = "warning", f"{overruns} cycle(s) ran longer than the poll interval"
+    elif not settled:
+        # Same rule as the empty window: nothing has completed, so there is
+        # nothing to call healthy yet.
+        state, reason = "unknown", "no completed cycles in this window"
     else:
         state, reason = "ok", "cycles completing within budget"
 
@@ -225,6 +242,7 @@ def create_app(cfg: Config | None = None) -> FastAPI:
         try:
             runs = _lower(queries.runs(db, cfg, hours))
             totals = _lower_one(queries.totals(db, cfg, hours) or {})
+            totals.update(_lower_one(queries.alert_delivery(db, cfg, hours) or {}))
             mix = _lower(queries.episode_mix(db, cfg, hours))
             alerts = _lower(queries.recent_alerts(db, cfg, hours))
             failures = _lower(queries.failures(db, cfg, hours))
@@ -249,6 +267,9 @@ def create_app(cfg: Config | None = None) -> FastAPI:
             "config": _public_config(cfg),
             "health": _derive_health(runs, cfg.poll_interval_seconds),
             "agent_status": _probe_agent_status(agent_status_url) if agent_status_url else None,
+            # Lets the UI tell "no probe set up" from "probe set up, agent not
+            # answering" — both arrive as a null agent_status.
+            "agent_status_configured": bool(agent_status_url),
             "totals": totals,
             "runs": runs,
             "episode_mix": mix,

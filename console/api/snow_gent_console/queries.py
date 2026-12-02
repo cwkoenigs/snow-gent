@@ -65,6 +65,27 @@ def totals(db: ReadOnlyDb, cfg: Config, hours: int) -> dict:
     return rows[0] if rows else {}
 
 
+def alert_delivery(db: ReadOnlyDb, cfg: Config, hours: int) -> dict:
+    """What happened to each alert the agent decided to send.
+
+    AGENT_RUNS.ALERTS_SENT counts *decisions* to alert. It is the same number
+    whether the mail went out, the send failed, or the agent was in dry run —
+    so on its own it reads "12 alerts sent" over a broken integration.
+    """
+    rows = db.query(
+        f"""
+        SELECT
+            COUNT_IF(STATUS = 'SENT')    AS ALERTS_DELIVERED,
+            COUNT_IF(STATUS = 'FAILED')  AS ALERTS_UNDELIVERED,
+            COUNT_IF(STATUS = 'DRY_RUN') AS ALERTS_DRY_RUN
+        FROM {cfg.table('ALERTS')}
+        WHERE SENT_AT > DATEADD('hour', %(back)s, SYSDATE())
+        """,
+        _window(hours),
+    )
+    return rows[0] if rows else {}
+
+
 def episode_mix(db: ReadOnlyDb, cfg: Config, hours: int) -> list[dict]:
     """Severity x action breakdown — what the agent decided, and how it acted."""
     return db.query(

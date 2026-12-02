@@ -27,6 +27,9 @@ export function useDashboard(hours: number, intervalMs = 15_000): Result {
   const [tick, setTick] = useState(0)
 
   const hasData = useRef(false)
+  // True while a request is outstanding. The poll timer checks it so a slow
+  // response is waited for, not replaced.
+  const inFlight = useRef(false)
 
   const refresh = useCallback(() => setTick((value) => value + 1), [])
 
@@ -35,6 +38,7 @@ export function useDashboard(hours: number, intervalMs = 15_000): Result {
     let cancelled = false
 
     async function load() {
+      inFlight.current = true
       if (hasData.current) setRefetching(true)
       try {
         const next = await fetchDashboard(hours, controller.signal)
@@ -47,6 +51,7 @@ export function useDashboard(hours: number, intervalMs = 15_000): Result {
         setError(cause instanceof Error ? cause.message : String(cause))
       } finally {
         if (!cancelled) {
+          inFlight.current = false
           setLoading(false)
           setRefetching(false)
         }
@@ -62,15 +67,19 @@ export function useDashboard(hours: number, intervalMs = 15_000): Result {
   }, [hours, tick])
 
   useEffect(() => {
-    const timer = window.setInterval(() => {
-      if (!document.hidden) refresh()
-    }, intervalMs)
+    // Every refresh aborts the request before it. Fired blindly on a timer,
+    // that meant any response slower than the interval — a cold warehouse, a
+    // reconnect — was thrown away just before it arrived, forever: the page
+    // sat on "Loading…" and the server's own error never reached the browser.
+    // A manual refresh or a window change still replaces the request at once.
+    const poll = () => {
+      if (!document.hidden && !inFlight.current) refresh()
+    }
+    const timer = window.setInterval(poll, intervalMs)
 
     // Catch up immediately when the tab comes back rather than waiting out the
     // remainder of an interval that elapsed while hidden.
-    const onVisible = () => {
-      if (!document.hidden) refresh()
-    }
+    const onVisible = poll
     document.addEventListener('visibilitychange', onVisible)
 
     return () => {

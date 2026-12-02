@@ -43,10 +43,11 @@ export function duration(ms: number | null | undefined): string {
   if (ms == null || !Number.isFinite(ms) || ms < 0) return '—'
   if (ms < 1000) return `${Math.round(ms)}ms`
   const seconds = ms / 1000
-  if (seconds < 60) return `${seconds < 10 ? seconds.toFixed(1) : Math.round(seconds)}s`
-  const minutes = Math.floor(seconds / 60)
-  const rest = Math.round(seconds % 60)
-  return `${minutes}m ${String(rest).padStart(2, '0')}s`
+  if (seconds < 10) return `${seconds.toFixed(1)}s`
+  // Round once, then split. Splitting first rendered 119.6s as "1m 60s".
+  const whole = Math.round(seconds)
+  if (whole < 60) return `${whole}s`
+  return `${Math.floor(whole / 60)}m ${String(whole % 60).padStart(2, '0')}s`
 }
 
 /** Terser duration for axis ticks: "0", "30s", "2m", "1h".

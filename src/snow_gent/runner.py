@@ -19,27 +19,36 @@ and nobody finds out. `_enforce` therefore gates SUPPRESS at least as hard as
 ALERT: a high-severity, low-confidence, or previously-paged signature cannot be
 muted on the model's say-so, and a model-authored mute is always time-boxed.
 Indefinite suppression is reserved for humans.
+
+Failure is contained per group. One signature whose triage or bookkeeping
+raises is logged and skipped; the rest of the cycle carries on. Only a run of
+consecutive failures — the signature of a dead connection rather than a bad
+record — aborts the cycle.
 """
 
 from __future__ import annotations
 
-import json
 import logging
 import uuid
 from datetime import UTC, datetime
 from typing import Any
 
 from .agent import TriageAgent
-from .collect import SignalGroup, collect, default_window
+from .collect import SignalGroup, catch_up_window, collect, default_window
 from .config import Config, severity_at_least
 from .cortex import Cortex
 from .db import Db
-from .memory import Memory
+from .memory import Memory, bounded_json
 from .notify import Notifier, format_body
 from .skills import SkillLibrary
 from .tools import build_registry
 
 log = logging.getLogger(__name__)
+
+# This many groups failing back to back means the problem is the cycle, not the
+# groups: a dropped connection fails every statement the same way. Stop and let
+# the run be recorded as FAILED instead of logging the same traceback 25 times.
+MAX_CONSECUTIVE_GROUP_FAILURES = 3
 
 
 class Runner:
@@ -55,7 +64,7 @@ class Runner:
 
     def run_once(self, now: datetime | None = None) -> dict[str, Any]:
         run_id = f"R-{uuid.uuid4().hex[:12]}"
-        window_start, window_end = default_window(self.cfg, now)
+        window_start, window_end = self._window(now)
         log.info(
             "run %s: window %s -> %s (model=%s, dry_run=%s)",
             run_id, window_start, window_end, self.cfg.cortex_model, self.cfg.dry_run,
@@ -67,6 +76,8 @@ class Runner:
             "window_start": window_start.isoformat(),
             "window_end": window_end.isoformat(),
             "groups_considered": 0,
+            "groups_failed": 0,
+            "groups_deferred": 0,
             "alerts_sent": 0,
             "suppressed": 0,
             "watched": 0,
@@ -76,20 +87,55 @@ class Runner:
 
         try:
             groups = collect(self.db, self.cfg, window_start, window_end)
-            if len(groups) > self.cfg.max_groups_per_run:
-                log.warning(
-                    "%d groups collected; triaging the %d largest and deferring the rest "
-                    "to the next cycle",
-                    len(groups), self.cfg.max_groups_per_run,
-                )
-                groups = groups[: self.cfg.max_groups_per_run]
 
             alerts_sent = 0
-            for group in groups:
+            triaged = 0
+            consecutive_failures = 0
+            group_errors: list[str] = []
+            for position, group in enumerate(groups):
+                # The cap bounds *inference*, so only groups that reach the
+                # model spend it. Counting suppressed groups against it had a
+                # perverse effect: groups are ranked by volume, muted
+                # signatures are usually the loudest, and so the noise a human
+                # had already silenced would fill every slot and starve the
+                # new, quiet failure the agent exists to catch.
+                if triaged >= self.cfg.max_groups_per_run:
+                    summary["groups_deferred"] = len(groups) - position
+                    log.warning(
+                        "triage cap of %d reached; deferring %d group(s) to the next cycle",
+                        self.cfg.max_groups_per_run, summary["groups_deferred"],
+                    )
+                    break
+
                 summary["groups_considered"] += 1
-                result = self._handle_group(run_id, group, alerts_sent)
+                try:
+                    result = self._handle_group(run_id, group, alerts_sent)
+                except Exception as exc:  # noqa: BLE001 - one bad group must not blind the rest
+                    log.exception("group %s failed; continuing with the rest", group.fingerprint)
+                    triaged += 1  # it may well have spent inference before failing
+                    consecutive_failures += 1
+                    summary["groups_failed"] += 1
+                    group_errors.append(f"{group.fingerprint}: {type(exc).__name__}: {exc}")
+                    summary["episodes"].append(
+                        {
+                            "fingerprint": group.fingerprint,
+                            "outcome": "FAILED",
+                            "reason": f"{type(exc).__name__}: {exc}",
+                            "iterations": 0,
+                        }
+                    )
+                    if consecutive_failures >= MAX_CONSECUTIVE_GROUP_FAILURES:
+                        raise RuntimeError(
+                            f"{consecutive_failures} groups failed in a row; aborting the "
+                            f"cycle. Last error: {type(exc).__name__}: {exc}"
+                        ) from exc
+                    continue
+
+                consecutive_failures = 0
                 summary["episodes"].append(result)
                 summary["iterations"] += result.get("iterations", 0)
+                if result.get("triaged", True):
+                    triaged += 1
                 if result["outcome"] == "ALERTED":
                     alerts_sent += 1
                     # Kept current inside the loop, not assigned after it: a
@@ -101,28 +147,66 @@ class Runner:
                 else:
                     summary["watched"] += 1
 
-            self._finish_run(run_id, "OK", summary, None)
+            # A cycle with isolated group failures still read its window and
+            # acted on everything else, so it is OK — with the failures on the
+            # record rather than hidden behind the status.
+            note = None
+            if group_errors:
+                note = f"{len(group_errors)} group(s) failed: " + "; ".join(group_errors)[:2000]
+                summary["group_errors"] = group_errors
+            self._finish_run(run_id, "OK", summary, note)
             log.info(
-                "run %s complete: %d groups, %d alerts, %d suppressed, %d watched",
+                "run %s complete: %d groups, %d alerts, %d suppressed, %d watched, "
+                "%d failed, %d deferred",
                 run_id, summary["groups_considered"], alerts_sent,
                 summary["suppressed"], summary["watched"],
+                summary["groups_failed"], summary["groups_deferred"],
             )
         except Exception as exc:  # noqa: BLE001 - a failed cycle must be recorded
             log.exception("run %s failed", run_id)
-            self._finish_run(run_id, "FAILED", summary, f"{type(exc).__name__}: {exc}")
             summary["error"] = str(exc)
+            self._finish_run(run_id, "FAILED", summary, f"{type(exc).__name__}: {exc}")
 
         return summary
+
+    def _window(self, now: datetime | None) -> tuple[datetime, datetime]:
+        """This cycle's window, widened to cover any gap since the last good one.
+
+        The gap is measured in SQL against the same bound value that
+        `_start_run` stores, so both sides go through identical timestamp
+        conversion and the difference cannot be skewed by the session time
+        zone. Only an OK run moves the watermark: a FAILED cycle did not
+        finish reading its window, so the next one must cover it again.
+        """
+        _, window_end = default_window(self.cfg, now)
+        seconds: float | None = None
+        try:
+            raw = self.db.scalar(
+                f"""
+                SELECT DATEDIFF('second', MAX(WINDOW_END), %(end)s::TIMESTAMP_NTZ)
+                FROM {self.cfg.table("AGENT_RUNS")}
+                WHERE STATUS = 'OK'
+                """,
+                {"end": window_end},
+            )
+            seconds = float(raw) if raw is not None else None
+        except Exception:  # noqa: BLE001 - never let the watermark stop a cycle
+            log.exception("could not read the last successful window; using the plain lookback")
+
+        start, end = catch_up_window(self.cfg, window_end, seconds)
+        default_start, _ = default_window(self.cfg, window_end)
+        if start < default_start:
+            log.warning(
+                "last successful cycle ended %.0fs ago; widening this window to %s to cover "
+                "the gap", seconds or 0, start,
+            )
+        return start, end
 
     # -- per-group handling -------------------------------------------------
 
     def _handle_group(
         self, run_id: str, group: SignalGroup, alerts_so_far: int
     ) -> dict[str, Any]:
-        self.memory.upsert_fingerprint(
-            group.fingerprint, group.source, group.sample_message, group.occurrences
-        )
-
         # Guardrail 1: an active suppression short-circuits before inference.
         # Skipping the model here is not just a cost optimisation — it is what
         # makes suppression trustworthy. A suppressed signature cannot be
@@ -132,6 +216,9 @@ class Runner:
             log.info(
                 "%s suppressed (%s); skipping triage",
                 group.fingerprint, suppression.get("REASON"),
+            )
+            self.memory.upsert_fingerprint(
+                group.fingerprint, group.source, group.sample_message, group.occurrences
             )
             episode_id = self.memory.record_episode(
                 run_id=run_id,
@@ -154,13 +241,32 @@ class Runner:
                 "outcome": "SUPPRESSED",
                 "reason": "active suppression",
                 "iterations": 0,
+                "triaged": False,
             }
 
+        # Triage runs *before* this window is added to FINGERPRINT_STATS, so the
+        # history the model reads is what was known beforehand. Counting first
+        # meant every signature already had a row by the time the agent looked,
+        # and "never seen before" — the strongest novelty signal it has — was
+        # unreachable.
         result = self.agent.triage(group)
         decision = result.decision
         self._write_trace(run_id, result.trace)
 
-        history = self.memory.fingerprint_history(group.fingerprint) or {}
+        try:
+            history = self.memory.fingerprint_history(group.fingerprint) or {}
+        except Exception:  # noqa: BLE001
+            # Unknown is not the same as empty. An empty history reads as
+            # "never alerted", which is one of the conditions for allowing a
+            # mute — so a failed lookup must be marked, and `_enforce` refuses
+            # to suppress on it.
+            log.exception("history lookup failed for %s", group.fingerprint)
+            history = {"unavailable": True}
+
+        self.memory.upsert_fingerprint(
+            group.fingerprint, group.source, group.sample_message, group.occurrences
+        )
+
         evidence = {
             "history": history,
             "lessons_used": decision["lessons_used"],
@@ -227,6 +333,7 @@ class Runner:
             "reason": reason,
             "title": decision["title"],
             "iterations": result.iterations,
+            "triaged": True,
         }
 
     def _enforce(
@@ -248,11 +355,18 @@ class Runner:
                     "WATCHED",
                     f"refused to suppress a {decision['severity']} signature",
                 )
-            if decision["confidence"] < self.cfg.min_confidence_to_suppress:
+            # Written as "not at least" rather than "less than": a confidence
+            # that is somehow NaN fails this form and passes the other.
+            if not decision["confidence"] >= self.cfg.min_confidence_to_suppress:
                 return (
                     "WATCHED",
                     f"confidence {decision['confidence']:.2f} is below the "
                     f"{self.cfg.min_confidence_to_suppress} floor for suppression",
+                )
+            if history.get("unavailable"):
+                return (
+                    "WATCHED",
+                    "signature history could not be read; refusing to suppress blind",
                 )
             # If it has paged before, a human has seen it. Only a human may
             # decide it was noise — that is what the NOISE verdict is for.
@@ -347,7 +461,7 @@ class Runner:
                         "step": step,
                         "kind": entry.get("kind", "UNKNOWN"),
                         "tool": entry.get("tool"),
-                        "payload": json.dumps(entry.get("payload", {}), default=str)[:200_000],
+                        "payload": bounded_json(entry.get("payload", {}), 200_000),
                         "latency": entry.get("latency_ms"),
                     },
                 )

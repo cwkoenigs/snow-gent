@@ -71,7 +71,8 @@ Use the spec body from `build/sql/06_service.sql`. Schedule reflection as a task
 1. Is anything being collected at all? `SELECT * FROM AGENT_RUNS ORDER BY STARTED_AT DESC LIMIT 10`
    — if `GROUPS_CONSIDERED` is 0, the problem is upstream of the agent.
 2. Is `MONITOR ON ACCOUNT` granted? Without it, `QUERY_HISTORY` shows only the
-   agent's own queries.
+   agent's own queries — and those are deliberately left out, so the collector
+   returns nothing at all.
 3. Is `LOG_LEVEL` set such that anything reaches the event table?
 4. Are decisions landing below the severity floor? Compare proposed severity in
    `EPISODES` against `behavior.min_severity_to_alert`.
@@ -116,7 +117,10 @@ problem. If the reasoning is unsound, the prompt or a skill is the problem.
 | Email never arrives | Recipient not in `ALLOWED_RECIPIENTS`, or not a verified Snowflake user email. Run the test `CALL` in `build/sql/03_notification_integration.sql`. |
 | Service will not start | Wrong image architecture (SPCS requires `linux/amd64`; `make build` sets it), or a mixed-case image path. `make render` lowercases it for you. |
 | Every episode is `degraded: true` | The model is not returning parseable JSON. Check `AGENT_TRACE` for `ERROR` rows. |
-| Cycle overruns the interval | Too many groups. Lower `behavior.max_groups_per_run` or raise the interval; the log warns when this happens. |
+| Cycle overruns the interval | Too many groups. Lower `behavior.max_groups_per_run` or raise the interval; the log warns when this happens. The next cycle widens its window to cover what the slow one left unread. |
+| Run is `OK` but `ERROR` is set | One or more groups failed and were skipped; the rest of the cycle completed. The text names the fingerprints. |
+| `configuration error` about the lookback | `behavior.lookback_minutes` is shorter than `behavior.poll_interval_seconds`, which would leave unread gaps between cycles. |
+| A long-quiet signature reappears after a restart | Expected. After downtime the first cycle reads back to the last successful one, up to six hours. |
 
 ## Routine queries
 

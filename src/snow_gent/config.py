@@ -7,6 +7,7 @@ service spec is the config file.
 
 from __future__ import annotations
 
+import math
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -35,6 +36,21 @@ def _int(key: str, default: int) -> int:
         return int(raw)
     except ValueError as exc:
         raise ConfigError(f"{key} must be an integer, got {raw!r}") from exc
+
+
+def _float(key: str, default: float) -> float:
+    raw = os.environ.get(key)
+    if raw is None or raw == "":
+        return default
+    try:
+        value = float(raw)
+    except ValueError as exc:
+        raise ConfigError(f"{key} must be a number, got {raw!r}") from exc
+    # float() accepts "nan" and "inf". A NaN threshold makes every comparison
+    # against it False, which silently disables the guardrail it configures.
+    if not math.isfinite(value):
+        raise ConfigError(f"{key} must be a finite number, got {raw!r}")
+    return value
 
 
 def _bool(key: str, default: bool = False) -> bool:
@@ -124,6 +140,33 @@ class Config:
                 "SNOW_GENT_ALERT_RECIPIENTS is required unless SNOW_GENT_DRY_RUN=true"
             )
 
+        lookback_minutes = _int("SNOW_GENT_LOOKBACK_MINUTES", 15)
+        poll_interval_seconds = _int("SNOW_GENT_POLL_INTERVAL_SECONDS", 300)
+        if poll_interval_seconds < 1:
+            raise ConfigError("SNOW_GENT_POLL_INTERVAL_SECONDS must be at least 1")
+        # Each cycle reads the last `lookback` minutes. If that is shorter than
+        # the gap between cycles, the slice in between is never read by anyone
+        # — a monitor with a blind spot that reports nothing wrong. Refuse to
+        # start rather than run that way.
+        if lookback_minutes * 60 < poll_interval_seconds:
+            raise ConfigError(
+                f"SNOW_GENT_LOOKBACK_MINUTES ({lookback_minutes}m) is shorter than "
+                f"SNOW_GENT_POLL_INTERVAL_SECONDS ({poll_interval_seconds}s); errors "
+                "between cycles would never be read. Raise the lookback or shorten "
+                "the interval."
+            )
+
+        max_iterations = _int("SNOW_GENT_MAX_ITERATIONS", 12)
+        max_groups_per_run = _int("SNOW_GENT_MAX_GROUPS_PER_RUN", 25)
+        for name, value in (
+            ("SNOW_GENT_MAX_ITERATIONS", max_iterations),
+            ("SNOW_GENT_MAX_GROUPS_PER_RUN", max_groups_per_run),
+        ):
+            # Zero here does not fail loudly: the loop simply never calls the
+            # model, and every error is recorded as "untriaged" forever.
+            if value < 1:
+                raise ConfigError(f"{name} must be at least 1, got {value}")
+
         return cls(
             database=_str("SNOW_GENT_DATABASE", "OBSERVABILITY"),
             schema=_str("SNOW_GENT_SCHEMA", "SNOW_GENT"),
@@ -131,27 +174,23 @@ class Config:
             role=_str("SNOW_GENT_ROLE", "SNOW_GENT_ROLE"),
             event_table=event_table,
             sources=sources,
-            lookback_minutes=_int("SNOW_GENT_LOOKBACK_MINUTES", 15),
-            poll_interval_seconds=_int("SNOW_GENT_POLL_INTERVAL_SECONDS", 300),
+            lookback_minutes=lookback_minutes,
+            poll_interval_seconds=poll_interval_seconds,
             cortex_model=_str("SNOW_GENT_CORTEX_MODEL", "claude-4-sonnet"),
             embed_model=_str("SNOW_GENT_EMBED_MODEL", "snowflake-arctic-embed-m-v1.5"),
             notification_integration=_str(
                 "SNOW_GENT_NOTIFICATION_INTEGRATION", "SNOW_GENT_EMAIL_INT"
             ),
             alert_recipients=recipients,
-            max_iterations=_int("SNOW_GENT_MAX_ITERATIONS", 12),
-            max_groups_per_run=_int("SNOW_GENT_MAX_GROUPS_PER_RUN", 25),
+            max_iterations=max_iterations,
+            max_groups_per_run=max_groups_per_run,
             max_alerts_per_run=_int("SNOW_GENT_MAX_ALERTS_PER_RUN", 5),
             dedupe_window_minutes=_int("SNOW_GENT_DEDUPE_WINDOW_MINUTES", 120),
             min_severity_to_alert=min_sev,
             max_suppress_hours=_int("SNOW_GENT_MAX_SUPPRESS_HOURS", 168),
-            min_confidence_to_suppress=float(
-                os.environ.get("SNOW_GENT_MIN_CONFIDENCE_TO_SUPPRESS", "0.7")
-            ),
+            min_confidence_to_suppress=_float("SNOW_GENT_MIN_CONFIDENCE_TO_SUPPRESS", 0.7),
             max_lessons_retrieved=_int("SNOW_GENT_MAX_LESSONS", 6),
-            min_lesson_confidence=float(
-                os.environ.get("SNOW_GENT_MIN_LESSON_CONFIDENCE", "0.25")
-            ),
+            min_lesson_confidence=_float("SNOW_GENT_MIN_LESSON_CONFIDENCE", 0.25),
             skills_dir=Path(_str("SNOW_GENT_SKILLS_DIR", "skills")),
             dry_run=dry_run,
             health_port=_int("SNOW_GENT_HEALTH_PORT", 8080),
@@ -165,3 +204,23 @@ def severity_at_least(severity: str, floor: str) -> bool:
     except ValueError:
         # Unknown severity from the model: treat conservatively as below floor.
         return False
+
+
+def clamp(value: object, low: float, high: float, default: float) -> float:
+    """Coerce a model-supplied number into [low, high], or `default`.
+
+    Not `min(max(float(x), low), high)`: that expression passes NaN straight
+    through, because every comparison against NaN is False. A NaN confidence
+    then sails past any `confidence < floor` check — and the JSON a model
+    returns can contain NaN, since Python's parser accepts it.
+    """
+    if isinstance(value, bool):
+        # bool is an int subclass; True is not a confidence of 1.0.
+        return default
+    try:
+        number = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return default
+    if not math.isfinite(number):
+        return default
+    return min(max(number, low), high)

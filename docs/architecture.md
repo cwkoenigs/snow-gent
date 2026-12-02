@@ -28,11 +28,11 @@ serve loop (server.py)
        │    event_table / query_history / task_history
        │    → normalise → fingerprint → group → rank by volume
        │
-       ├─ for each group (capped at MAX_GROUPS_PER_RUN):
-       │    ├─ upsert FINGERPRINT_STATS
-       │    ├─ suppressed? ──▶ record episode, skip inference entirely
+       ├─ for each group (at most MAX_GROUPS_PER_RUN reach the model):
+       │    ├─ suppressed? ──▶ count it, record episode, skip inference
        │    ├─ TriageAgent.triage (agent.py) ─ the tool loop
        │    │     brief ─▶ Cortex ─▶ tool ─▶ observation ─▶ … ─▶ decision
+       │    ├─ upsert FINGERPRINT_STATS ──── after triage, so history is prior
        │    ├─ _enforce (runner.py) ──────── deterministic guardrails
        │    ├─ record EPISODES + AGENT_TRACE
        │    └─ Notifier.send (notify.py) if ALERTED
@@ -44,6 +44,23 @@ reflect (reflect.py) — separate, slower cadence
   ├─ distillation       (inferential)
   └─ retirement         (deterministic)
 ```
+
+Four properties of the cycle are easy to break without noticing:
+
+- **The window covers gaps.** A cycle normally reads the last
+  `lookback_minutes`. If the last successful cycle's window ended longer ago
+  than that — a slow cycle, a failed one, a restart — the window reaches back to
+  it, up to six hours. Only an `OK` run moves that watermark.
+- **Failure is contained per group.** A group whose triage or bookkeeping raises
+  is recorded on the run and skipped. Three in a row abort the cycle, because
+  that pattern is a dead connection rather than a bad record.
+- **The group cap bounds inference, not attention.** Suppressed groups are
+  handled without the model and do not spend the cap. They are usually the
+  loudest, so counting them would let silenced noise crowd out new failures.
+- **The agent does not read its own output.** Its statements carry a query tag
+  and are left out of the `query_history` collector; its service's logs are left
+  out of the `event_table` collector. Its own health is `AGENT_RUNS` and the
+  console, not a page it sends about itself.
 
 ## Why the work is split this way
 

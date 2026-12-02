@@ -37,6 +37,22 @@ log = logging.getLogger(__name__)
 VALID_KINDS = {"SUPPRESS", "ESCALATE", "CONTEXT", "RUNBOOK"}
 
 
+def bounded_json(value: Any, limit: int) -> str:
+    """Serialise for a VARIANT column, staying valid JSON under `limit` chars.
+
+    Slicing the serialised string (`json.dumps(x)[:limit]`) is the obvious way
+    to bound it and is wrong: the cut lands mid-token, PARSE_JSON rejects the
+    remainder, and the INSERT fails. For EVIDENCE that failure used to take the
+    whole cycle with it — on exactly the oversized error that needed recording.
+    """
+    text = json.dumps(value, default=str)
+    if len(text) <= limit:
+        return text
+    # The preview is re-escaped when embedded, which can at most double it.
+    preview = text[: max(limit // 2 - 100, 0)]
+    return json.dumps({"truncated": True, "original_chars": len(text), "preview": preview})
+
+
 @dataclass
 class Lesson:
     lesson_id: str
@@ -292,6 +308,12 @@ class Memory:
         return rows[0] if rows else None
 
     def suppress(self, fingerprint: str, reason: str, hours: int | None = None) -> None:
+        """Mute a fingerprint for `hours`, or indefinitely when `hours` is None.
+
+        Extends, never shortens. A week-long mute written by a NOISE verdict
+        must not quietly replace an indefinite one a human set by hand; the
+        only way to cut a mute short is to edit SUPPRESSIONS deliberately.
+        """
         self.db.execute(
             f"""
             MERGE INTO {self.cfg.table("SUPPRESSIONS")} t
@@ -299,8 +321,11 @@ class Memory:
               ON t.FINGERPRINT = s.FINGERPRINT
             WHEN MATCHED THEN UPDATE SET
                 REASON = %(reason)s,
-                SUPPRESS_UNTIL = IFF(%(hours)s IS NULL, NULL,
-                                     DATEADD('hour', %(hours)s, SYSDATE()))
+                SUPPRESS_UNTIL = IFF(
+                    %(hours)s IS NULL OR t.SUPPRESS_UNTIL IS NULL,
+                    NULL,
+                    GREATEST(t.SUPPRESS_UNTIL, DATEADD('hour', %(hours)s, SYSDATE()))
+                )
             WHEN NOT MATCHED THEN INSERT (FINGERPRINT, REASON, SUPPRESS_UNTIL)
                 VALUES (%(fp)s, %(reason)s,
                         IFF(%(hours)s IS NULL, NULL, DATEADD('hour', %(hours)s, SYSDATE())))
@@ -309,13 +334,22 @@ class Memory:
         )
 
     def recently_alerted(self, fingerprint: str) -> dict[str, Any] | None:
-        """Dedupe guard: did we already page on this fingerprint recently?"""
+        """Dedupe guard: did we already page on this fingerprint recently?
+
+        In dry-run mode a DRY_RUN alert counts as a page. Dry run exists so a
+        human can read a day of ALERTS and judge what going live would feel
+        like; if nothing ever deduplicated, that record would show the same
+        signature "paging" every cycle and say nothing about real volume.
+        Live mode counts only SENT, so a dry-run rehearsal never swallows the
+        first real page after the switch, and a FAILED send is retried.
+        """
+        statuses = "('SENT', 'DRY_RUN')" if self.cfg.dry_run else "('SENT')"
         rows = self.db.query(
             f"""
             SELECT ALERT_ID, SENT_AT, SEVERITY, SUBJECT
             FROM {self.cfg.table("ALERTS")}
             WHERE FINGERPRINT = %(fp)s
-              AND STATUS = 'SENT'
+              AND STATUS IN {statuses}
               AND SENT_AT > DATEADD('minute', -%(window)s, SYSDATE())
             ORDER BY SENT_AT DESC
             LIMIT 1
@@ -365,7 +399,7 @@ class Memory:
                 "conf": confidence,
                 "occ": occurrences,
                 "lessons": json.dumps(lessons_used),
-                "evidence": json.dumps(evidence, default=str)[:100_000],
+                "evidence": bounded_json(evidence, 100_000),
             },
         )
         return episode_id
