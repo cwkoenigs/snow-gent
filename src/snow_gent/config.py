@@ -7,10 +7,13 @@ service spec is the config file.
 
 from __future__ import annotations
 
+import logging
 import math
 import os
 from dataclasses import dataclass
 from pathlib import Path
+
+log = logging.getLogger(__name__)
 
 SEVERITY_ORDER = ["NOISE", "LOW", "MEDIUM", "HIGH", "CRITICAL"]
 
@@ -50,6 +53,15 @@ def _float(key: str, default: float) -> float:
     # against it False, which silently disables the guardrail it configures.
     if not math.isfinite(value):
         raise ConfigError(f"{key} must be a finite number, got {raw!r}")
+    return value
+
+
+def _at_least_one(key: str, default: int) -> int:
+    """A budget that must be positive; anything less falls back to the default."""
+    value = _int(key, default)
+    if value < 1:
+        log.warning("%s must be at least 1, got %d; using the default of %d", key, value, default)
+        return default
     return value
 
 
@@ -148,42 +160,52 @@ class Config:
         poll_interval_seconds = _int("SNOW_GENT_POLL_INTERVAL_SECONDS", 300)
         if poll_interval_seconds < 1:
             raise ConfigError("SNOW_GENT_POLL_INTERVAL_SECONDS must be at least 1")
-        # Each cycle reads the last `lookback` minutes. If that is shorter than
-        # the gap between cycles, the slice in between is never read by anyone
-        # — a monitor with a blind spot that reports nothing wrong. Refuse to
-        # start rather than run that way.
-        if lookback_minutes * 60 < poll_interval_seconds:
-            raise ConfigError(
-                f"SNOW_GENT_LOOKBACK_MINUTES ({lookback_minutes}m) is shorter than "
-                f"SNOW_GENT_POLL_INTERVAL_SECONDS ({poll_interval_seconds}s); errors "
-                "between cycles would never be read. Raise the lookback or shorten "
-                "the interval."
+        # The settings below can each be wrong in a way that quietly makes the
+        # agent do less than it appears to. `render.py` refuses those values,
+        # because `make render` runs at someone's desk where an error is cheap.
+        # Here they are *corrected*, loudly, and the agent starts anyway. This
+        # process is the monitor: a service that crash-loops on a setting an
+        # older version accepted has turned a blind spot into total blindness,
+        # and the first anyone hears of it is an outage nobody was paged for.
+
+        # Each cycle reads the last `lookback` minutes. Shorter than the gap
+        # between cycles, and the slice in between is never read by anyone.
+        needed = math.ceil(poll_interval_seconds / 60)
+        if lookback_minutes < needed:
+            log.warning(
+                "SNOW_GENT_LOOKBACK_MINUTES (%dm) is shorter than "
+                "SNOW_GENT_POLL_INTERVAL_SECONDS (%ds), which would leave errors between "
+                "cycles unread. Using a lookback of %dm instead. Fix "
+                "behavior.lookback_minutes in deployment.yml.",
+                lookback_minutes, poll_interval_seconds, needed,
             )
+            lookback_minutes = needed
 
-        max_iterations = _int("SNOW_GENT_MAX_ITERATIONS", 12)
-        max_groups_per_run = _int("SNOW_GENT_MAX_GROUPS_PER_RUN", 25)
-        for name, value in (
-            ("SNOW_GENT_MAX_ITERATIONS", max_iterations),
-            ("SNOW_GENT_MAX_GROUPS_PER_RUN", max_groups_per_run),
-        ):
-            # Zero here does not fail loudly: the loop simply never calls the
-            # model, and every error is recorded as "untriaged" forever.
-            if value < 1:
-                raise ConfigError(f"{name} must be at least 1, got {value}")
+        # Zero here does not fail loudly on its own: the loop simply never
+        # calls the model, and every error is recorded as "untriaged" forever.
+        max_iterations = _at_least_one("SNOW_GENT_MAX_ITERATIONS", 12)
+        max_groups_per_run = _at_least_one("SNOW_GENT_MAX_GROUPS_PER_RUN", 25)
 
-        advisor_time_value = _float("SNOW_GENT_ADVISOR_TIME_VALUE", 1.0)
-        if advisor_time_value < 0:
-            raise ConfigError("SNOW_GENT_ADVISOR_TIME_VALUE must not be negative")
-        advisor_max_size = _str("SNOW_GENT_ADVISOR_MAX_SIZE", "2X-Large")
         # Imported here, not at module top: config is imported by everything,
         # and the advisor should not be on that path for the alerting loop.
         from .advisor.sizing import SIZES, size_index
 
-        if size_index(advisor_max_size) is None:
-            raise ConfigError(
-                f"SNOW_GENT_ADVISOR_MAX_SIZE must be one of {list(SIZES)}, "
-                f"got {advisor_max_size!r}"
+        # A typo in an advisor setting must not take the alerting loop down
+        # with it. The two share this Config and nothing else.
+        advisor_time_value = _float("SNOW_GENT_ADVISOR_TIME_VALUE", 1.0)
+        if advisor_time_value < 0:
+            log.warning(
+                "SNOW_GENT_ADVISOR_TIME_VALUE must not be negative, got %s; using 1.0",
+                advisor_time_value,
             )
+            advisor_time_value = 1.0
+        advisor_max_size = _str("SNOW_GENT_ADVISOR_MAX_SIZE", "2X-Large")
+        if size_index(advisor_max_size) is None:
+            log.warning(
+                "SNOW_GENT_ADVISOR_MAX_SIZE must be one of %s, got %r; using 2X-Large",
+                list(SIZES), advisor_max_size,
+            )
+            advisor_max_size = "2X-Large"
 
         return cls(
             database=_str("SNOW_GENT_DATABASE", "OBSERVABILITY"),

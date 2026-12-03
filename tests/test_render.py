@@ -155,6 +155,76 @@ def test_empty_recipients_are_fine_in_dry_run(tmp_path):
     assert load_vars(path)["notification.recipients_csv"] == ""
 
 
+# -- settings that would quietly disable something are refused at render -----
+
+
+def _variant(tmp_path, **changes):
+    """deployment.yml with `section.key=value` overrides applied."""
+    raw = yaml.safe_load(VARS.read_text())
+    for dotted, value in changes.items():
+        section, key = dotted.split("__")
+        raw[section][key] = value
+    path = tmp_path / "d.yml"
+    path.write_text(yaml.safe_dump(raw))
+    return path
+
+
+def test_a_lookback_shorter_than_the_interval_is_refused_at_render(tmp_path):
+    """The running agent corrects this and carries on, because a monitor that
+    will not start is worse than a misconfigured one. Render is where it gets
+    refused: at a desk, an error costs a minute."""
+    path = _variant(tmp_path, behavior__lookback_minutes=5, behavior__poll_interval_seconds=900)
+    with pytest.raises(RenderError, match="lookback_minutes.*shorter than"):
+        load_vars(path)
+
+
+def test_a_lookback_equal_to_the_interval_renders(tmp_path):
+    path = _variant(tmp_path, behavior__lookback_minutes=5, behavior__poll_interval_seconds=300)
+    assert load_vars(path)["behavior.lookback_minutes"] == 5
+
+
+@pytest.mark.parametrize("key", ["max_iterations", "max_groups_per_run"])
+def test_zero_budgets_are_refused_at_render(tmp_path, key):
+    with pytest.raises(RenderError, match="at least 1"):
+        load_vars(_variant(tmp_path, **{f"behavior__{key}": 0}))
+
+
+@pytest.mark.parametrize(
+    "changes, message",
+    [
+        ({"advisor__max_size": "Enormous"}, "advisor.max_size"),
+        ({"advisor__time_value_credits_per_hour": -1}, "must not be negative"),
+        ({"behavior__min_confidence_to_suppress": "high"}, "must be a number"),
+        ({"behavior__min_confidence_to_suppress": float("nan")}, "finite"),
+    ],
+)
+def test_other_invalid_settings_are_refused_at_render(tmp_path, changes, message):
+    with pytest.raises(RenderError, match=message):
+        load_vars(_variant(tmp_path, **changes))
+
+
+def test_whatever_render_accepts_the_agent_starts_on_unchanged(tmp_path, monkeypatch):
+    """The two checks must agree, or render passes a deployment the agent then
+    silently alters. Load the rendered env and confirm nothing was corrected."""
+    import os
+
+    from snow_gent.config import Config
+
+    values = load_vars(VARS)
+    for key in list(os.environ):
+        if key.startswith("SNOW_GENT_"):
+            monkeypatch.delenv(key, raising=False)
+    for line in render_env(values).splitlines():
+        if line and not line.startswith("#"):
+            name, _, value = line.partition("=")
+            monkeypatch.setenv(name, value)
+
+    cfg = Config.from_env()
+    assert cfg.lookback_minutes == int(values["behavior.lookback_minutes"])
+    assert cfg.max_iterations == int(values["behavior.max_iterations"])
+    assert cfg.advisor_max_size == values["advisor.max_size"]
+
+
 # -- the shipped templates --------------------------------------------------
 
 

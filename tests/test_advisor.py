@@ -449,20 +449,6 @@ def test_no_advisor_source_can_alter_a_warehouse():
         assert not forbidden.search(code), f"{path.name} contains a warehouse-changing statement"
 
 
-def test_advisor_settings_are_validated(monkeypatch):
-    from snow_gent.config import Config, ConfigError
-
-    monkeypatch.setenv("SNOW_GENT_EVENT_TABLE", "D.T.E")
-    monkeypatch.setenv("SNOW_GENT_DRY_RUN", "true")
-    monkeypatch.setenv("SNOW_GENT_ADVISOR_MAX_SIZE", "Enormous")
-    with pytest.raises(ConfigError, match="ADVISOR_MAX_SIZE"):
-        Config.from_env()
-    monkeypatch.setenv("SNOW_GENT_ADVISOR_MAX_SIZE", "Large")
-    monkeypatch.setenv("SNOW_GENT_ADVISOR_TIME_VALUE", "-1")
-    with pytest.raises(ConfigError, match="ADVISOR_TIME_VALUE"):
-        Config.from_env()
-
-
 def test_sigma_is_finite_after_a_real_fit():
     result = simulate(n_jobs=10, rounds=8, seed=1)
     assert math.isfinite(result["noise_sigma"]) and result["noise_sigma"] > 0

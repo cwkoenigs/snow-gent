@@ -202,7 +202,7 @@ All of these live under `behavior:` in `deployment.yml`.
 | `min_severity_to_alert` | `HIGH` | Raise to `CRITICAL` if the channel is still noisy |
 | `dedupe_window_minutes` | `120` | How long one signature stays quiet after paging |
 | `max_alerts_per_run` | `5` | Blast-radius cap during a broad outage |
-| `lookback_minutes` | `15` | Must cover the poll interval; the agent refuses to start if it does not |
+| `lookback_minutes` | `15` | Must cover the poll interval. `make render` refuses a shorter one; a running agent widens it and warns |
 | `cortex.model` | `claude-4-sonnet` | Cortex model availability varies by region |
 
 Change one, run `make render`, and re-apply. `.env` is for credentials only.

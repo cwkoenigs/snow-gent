@@ -170,6 +170,8 @@ def _validate(flat: dict[str, Any], path: Path) -> None:
             f"valid: {sorted(valid_src)}"
         )
 
+    _validate_behaviour(flat, path)
+
     recipients = flat.get("notification.recipients")
     if not isinstance(recipients, list) or not recipients:
         # Dry-run deployments can legitimately have no recipients, but an empty
@@ -178,6 +180,62 @@ def _validate(flat: dict[str, Any], path: Path) -> None:
             raise RenderError(
                 f"{path}: notification.recipients is empty and behavior.dry_run "
                 "is false — alerts would have nowhere to go"
+            )
+
+
+def _number(flat: dict[str, Any], key: str, path: Path) -> float | None:
+    """A numeric setting, or None when it is not declared at all."""
+    raw = flat.get(key)
+    if raw is None or raw == "":
+        return None
+    try:
+        value = float(raw)
+    except (TypeError, ValueError) as exc:
+        raise RenderError(f"{path}: {key} must be a number, got {raw!r}") from exc
+    if value != value or value in (float("inf"), float("-inf")):
+        raise RenderError(f"{path}: {key} must be a finite number, got {raw!r}")
+    return value
+
+
+def _validate_behaviour(flat: dict[str, Any], path: Path) -> None:
+    """Settings that would quietly make the agent do less than it appears to.
+
+    Refused here rather than at startup. Rendering happens at someone's desk,
+    where an error costs a minute; the running agent corrects the same values
+    and carries on (see `Config.from_env`), because a monitor that will not
+    start is worse than one that is misconfigured. Catching them at this step
+    means the corrected path should never be reached by a rendered deployment.
+    """
+    lookback = _number(flat, "behavior.lookback_minutes", path)
+    poll = _number(flat, "behavior.poll_interval_seconds", path)
+    if poll is not None and poll < 1:
+        raise RenderError(f"{path}: behavior.poll_interval_seconds must be at least 1")
+    if lookback is not None and poll is not None and lookback * 60 < poll:
+        raise RenderError(
+            f"{path}: behavior.lookback_minutes ({lookback:g}m) is shorter than "
+            f"behavior.poll_interval_seconds ({poll:g}s), so errors between cycles "
+            "would never be read. Raise the lookback or shorten the interval."
+        )
+
+    for key in ("behavior.max_iterations", "behavior.max_groups_per_run"):
+        value = _number(flat, key, path)
+        if value is not None and value < 1:
+            # Zero does not fail on its own: the model is simply never called.
+            raise RenderError(f"{path}: {key} must be at least 1, got {value:g}")
+
+    _number(flat, "behavior.min_confidence_to_suppress", path)
+
+    time_value = _number(flat, "advisor.time_value_credits_per_hour", path)
+    if time_value is not None and time_value < 0:
+        raise RenderError(f"{path}: advisor.time_value_credits_per_hour must not be negative")
+
+    max_size = flat.get("advisor.max_size")
+    if max_size is not None:
+        from .advisor.sizing import SIZES, size_index
+
+        if size_index(str(max_size)) is None:
+            raise RenderError(
+                f"{path}: advisor.max_size must be one of {list(SIZES)}, got {max_size!r}"
             )
 
 
