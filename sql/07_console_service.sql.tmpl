@@ -52,6 +52,9 @@ spec:
         # Baked into the image by console/Dockerfile; stated here too so a
         # reader does not have to open the Dockerfile to know where it looks.
         SNOW_GENT_CONSOLE_WEB_DIST: /app/console/web/dist
+        # Where the advisor's tables are (advisor/advisor.yml). The console
+        # knows the advisor by its tables alone.
+        SNOW_GENT_CONSOLE_ADVISOR_FQN: <% console.advisor_fqn %>
         # Optional: lets the console show process-level facts from the agent's
         # own health server. Left unset — the agent's endpoint is not public,
         # and everything the dashboard needs is derived from AGENT_RUNS.

@@ -10,6 +10,10 @@ WORKDIR /app
 # Dependencies first so layer caching survives source edits.
 COPY pyproject.toml README.md ./
 COPY src ./src
+# The advisor is a separate piece that ships in this image under its own
+# command (`snow-advisor`). The distribution lists it, so it must be present
+# for the install to succeed.
+COPY advisor/snow_advisor ./advisor/snow_advisor
 RUN pip install --no-cache-dir .
 
 # Skills are read at runtime, not imported — keep them as plain files so they

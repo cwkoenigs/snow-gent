@@ -1,8 +1,9 @@
 """The template engine: one pass, loud on anything it cannot render faithfully."""
 
 import pytest
-from helpers import unescape_sql_literal
-from imon.render import RenderError, Values, render_text, sql_literal, unrendered_tokens
+
+from snow_core.templates import RenderError, Values, render_text, sql_literal, unrendered_tokens
+from snow_core.testing import unescape_sql_literal
 
 
 def test_fills_tokens_with_and_without_spaces():

@@ -177,15 +177,30 @@ contract — that no token survives unrendered, that the registry path is
 lowercased, and that the embedding model agrees between the DDL and the running
 agent.
 
+## What else is in this repo
+
+The agent is one of four pieces that share this repo and a small core. Each has
+its own folder, config file and Snowflake schema, and none imports another.
+
+| Piece | Answers | Start here |
+|---|---|---|
+| Agent | What is breaking? | this file |
+| Advisor | What does each job cost, and what should it run on? | [`advisor/README.md`](advisor/README.md) |
+| Infra monitor | What exists, and how is it organised? | [`infra_monitor/v2/README.md`](infra_monitor/v2/README.md) |
+| Console | How do people see and steer it? | [`console/README.md`](console/README.md) |
+
+`src/snow_core` is what they share: rendering a config file into SQL, reading
+settings, and opening a connection. `make check-all` runs every piece's checks.
+
 ## The advisor
 
-A second, separate component in the same package. Where the agent watches for
-failures, the advisor learns what normal looks like: what each project's jobs
-touch, how long they take, and which warehouse size each should run on. It is a
-contextual bandit written from scratch, and it only ever logs recommendations.
+A separate piece under `advisor/`. Where the agent watches for failures, the
+advisor learns what normal looks like: what each project's jobs touch, how long
+they take, and which warehouse size each should run on. It is a contextual
+bandit written from scratch, and it only ever logs recommendations.
 
 It needs one thing from whatever launches your jobs: a `QUERY_TAG` carrying
-`project`, `job` and `run_id`. See [`docs/advisor.md`](docs/advisor.md).
+`project`, `job` and `run_id`. See [`advisor/README.md`](advisor/README.md).
 
 ```bash
 make advise-simulate   # watch it learn on a synthetic fleet; no connection needed

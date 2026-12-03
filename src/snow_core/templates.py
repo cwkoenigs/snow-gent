@@ -1,9 +1,9 @@
 """Template engine: `<% dotted.path %>` tokens filled from one values mapping.
 
-FRAMEWORK CANDIDATE. This is the engine from `src/snow_gent/render.py` with the
-project-specific parts (required fields, validation, derivations) moved out to
-`config.py`, so the two copies can be compared line for line when the shared
-framework is extracted. Keep it free of anything infra_monitor-specific.
+Shared by every piece that renders SQL from a config file. Project-specific
+parts — required fields, validation, derived values — stay with the piece
+(`snow_gent/render.py`, `imon/config.py`, `snow_advisor/deploy.py`). Keep this
+free of anything that knows what is being rendered.
 
 Rules it enforces, each of which exists because the alternative fails quietly:
 
@@ -17,8 +17,10 @@ Rules it enforces, each of which exists because the alternative fails quietly:
 - **Reads are tracked.** `Values` records which keys were read, so dead config is
   found by looking, not by keeping a hand-written list of exceptions in sync.
 
-The delimiter is `<% %>` because `$$` delimits SQL procedure bodies, `{DB}` is a
-runtime placeholder in the catalog, and `%(name)s` is the connector's bind syntax.
+The delimiter is `<% %>` because `$$` delimits SQL procedure bodies, `{NAME}`
+is used for runtime placeholders, `%(name)s` is the connector's bind syntax,
+and `${...}` appears in shell blocks. Do not switch to `string.Template` — it
+would mangle every `$$`.
 """
 
 from __future__ import annotations
@@ -74,7 +76,7 @@ def render_text(
     extra: dict[str, Any] | None = None,
 ) -> str:
     """Fill every token in one pass. `extra` holds values local to this text
-    (for example one catalog candidate's effective window) and wins over `values`."""
+    (for example one candidate's effective window) and wins over `values`."""
     extra = extra or {}
     unknown: set[str] = set()
     unrenderable: set[str] = set()
@@ -135,3 +137,14 @@ def sql_literal(text: str) -> str:
 def unrendered_tokens(text: str) -> list[str]:
     """Anything that still looks like a token after rendering."""
     return TOKEN.findall(text) + (["<%"] if "<%" in TOKEN.sub("", text) else [])
+
+
+def write_rendered(rendered: dict[Path, str], out_dir: Path) -> list[Path]:
+    """Write what `render_templates` produced under out_dir, preserving layout."""
+    written: list[Path] = []
+    for relative, text in rendered.items():
+        target = out_dir / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+        written.append(target)
+    return written

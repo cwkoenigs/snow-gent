@@ -1,11 +1,14 @@
 # The advisor
 
-The agent watches for things going wrong. The advisor watches things going
-normally and works out what normal costs: what each job touches, how long it
-takes, and which warehouse size it should run on.
+The advisor watches things going normally and works out what normal costs: what
+each job touches, how long it takes, and which warehouse size it should run on.
 
 **It only recommends.** Nothing it does changes a warehouse. It reads query
-history and writes rows to three tables in the agent's schema.
+history and writes rows to tables in its own schema.
+
+It is a separate piece of this repo. This folder holds all of it: the config
+(`advisor.yml`), the SQL (`sql/`), the code (`snow_advisor/`) and the tests. It
+depends on `src/snow_core` and on nothing else here.
 
 ## The contract: one query tag
 
@@ -25,8 +28,8 @@ ALTER SESSION SET QUERY_TAG =
 | `env` | no | `prod`, `dev`, … Runs in different environments are learned separately |
 
 That is the whole integration. The advisor needs nothing else from the deploy
-tool and knows nothing about it. Statements without the tag are still monitored
-by the agent; they are simply not attributed to a job.
+tool and knows nothing about it. Statements without the tag are simply not
+attributed to a job.
 
 ## What you get
 
@@ -39,7 +42,7 @@ on. Needs Enterprise Edition for the object rows (it is built on
 
 ```sql
 SELECT OBJECT_DOMAIN, OBJECT_NAME, DIRECTION, QUERIES, LAST_SEEN
-FROM OBSERVABILITY.SNOW_GENT.ADVISOR_PROJECT_FOOTPRINT
+FROM OBSERVABILITY.ADVISOR.ADVISOR_PROJECT_FOOTPRINT
 WHERE PROJECT = 'churn-model'
 ORDER BY OBJECT_DOMAIN, OBJECT_NAME;
 ```
@@ -56,7 +59,7 @@ credits at every size and a one-line rationale.
 ```sql
 SELECT PROJECT, JOB, WAREHOUSE_NAME, CURRENT_SIZE, RECOMMENDED_SIZE,
        ROUND(SAVING_FRACTION * 100) AS PCT_BETTER, RATIONALE
-FROM OBSERVABILITY.SNOW_GENT.ADVISOR_LATEST_RECOMMENDATIONS
+FROM OBSERVABILITY.ADVISOR.ADVISOR_LATEST_RECOMMENDATIONS
 WHERE KIND = 'CHANGE'
 ORDER BY SAVING_FRACTION DESC;
 ```
@@ -70,21 +73,34 @@ project touches. `make console-demo` shows it on synthetic data.
 ## Running it
 
 ```bash
-make advisor-sql                          # once: create the tables and views
-uv run snow-gent advise --backfill-days 90   # once: read existing history
-make advise                               # thereafter, daily
-make advise-simulate                      # any time: check the learner, no connection
+# edit advisor/advisor.yml first: database, schema, role, warehouse
+make advisor-sql                              # once: schema, tables and views
+uv run snow-advisor run --backfill-days 90    # once: read existing history
+make advise                                   # thereafter, daily
+make advise-simulate                          # any time: check the learner, no connection
+make advisor-check                            # lint + tests, no connection
 ```
 
-A commented task at the bottom of `sql/08_advisor.sql.tmpl` schedules the daily
-pass. Each pass writes a row to `ADVISOR_PASSES`.
+`make advisor-sql` runs two files. The first creates the schema and grants, as
+`snowflake.admin_role`. The second creates the tables and views, as
+`advisor.role`. That role needs `IMPORTED PRIVILEGES` on the `SNOWFLAKE`
+database and is granted nothing on any warehouse.
+
+A commented task at the bottom of `sql/10_tables.sql.tmpl` schedules the daily
+pass. The advisor ships in the agent's image under its own command,
+`snow-advisor`. Each pass writes a row to `ADVISOR_PASSES`, including the two
+sizing settings it ran with.
+
+If the console should show the Advisor page, set `console.advisor_fqn` in
+`deployment.yml` to this schema. That schema name is the only thing the console
+knows about the advisor.
 
 ## How it learns
 
 It is a contextual bandit, the simplest form of reinforcement learning: one
 decision per job run, a measurable cost for the outcome, no long-term planning.
-It is written from scratch in `advisor/bandit.py` and `advisor/sizing.py` with
-no numerical dependencies.
+It is written from scratch in `snow_advisor/bandit.py` and
+`snow_advisor/sizing.py` with no numerical dependencies.
 
 For every job it learns a **response curve**: how runtime changes with
 warehouse size. Some jobs halve with every size step and cost the same on any
@@ -97,7 +113,7 @@ The cost of a run is
 credits for the compute  +  time_value × hours it took
 ```
 
-`advisor.time_value_credits_per_hour` in `deployment.yml` is the one knob that
+`sizing.time_value_credits_per_hour` in `advisor.yml` is the one knob that
 matters. At `0` the advisor only minimises spend and favours small warehouses.
 Raise it and it becomes willing to pay for speed.
 
@@ -158,8 +174,8 @@ them. The path from here, in order:
 2. Compare predicted runtime against what actually happened after each change.
    The data for this is already in `ADVISOR_JOB_RUNS`.
 3. Only then add an actuator — and put it behind deterministic limits, the way
-   `runner._enforce` sits in front of alerts: an allowlist of warehouses, a
+   the agent gates alerts: an allowlist of warehouses, a
    maximum step per change, a cooldown, automatic revert if runtime regresses.
 
-`tests/test_advisor.py` fails if anything in the advisor package contains a
+`advisor/tests/test_advisor.py` fails if anything in the package contains a
 statement that changes a warehouse. That test is the gate for step 3.

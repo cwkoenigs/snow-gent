@@ -6,6 +6,7 @@ than on results. Each assertion is a way the monitor used to be blind or loud.
 
 from datetime import UTC, datetime, timedelta
 
+from snow_core.db import QUERY_TAG
 from snow_gent.collect import (
     MAX_SAMPLE_FIELD_CHARS,
     _collect_event_table,
@@ -13,7 +14,6 @@ from snow_gent.collect import (
     _collect_task_history,
     _merge,
 )
-from snow_gent.db import QUERY_TAG
 from snow_gent.fingerprint import fingerprint
 
 START = datetime(2026, 8, 1, 12, 0, tzinfo=UTC)

@@ -13,13 +13,17 @@ import re
 from pathlib import Path
 
 import pytest
+import yaml
 
-from snow_gent.advisor import sizing
-from snow_gent.advisor.bandit import LinearModel, NoiseEstimate
-from snow_gent.advisor.run import Advisor
-from snow_gent.advisor.simulator import SimJob, simulate
-from snow_gent.advisor.sizing import SIZES, Observation, SizingModel, size_index
-from snow_gent.advisor.store import AdvisorStore, to_observations
+from snow_advisor import deploy, sizing
+from snow_advisor.bandit import LinearModel, NoiseEstimate
+from snow_advisor.config import AdvisorConfig
+from snow_advisor.run import Advisor
+from snow_advisor.simulator import SimJob, simulate
+from snow_advisor.sizing import SIZES, Observation, SizingModel, size_index
+from snow_advisor.store import AdvisorStore, to_observations
+from snow_core.env import ConfigError
+from snow_core.templates import RenderError
 
 # -- the linear model ---------------------------------------------------------
 
@@ -356,6 +360,9 @@ def test_a_pass_records_itself_and_writes_recommendations(make_config, fake_db):
 
     finish_sql, finish = db.executed[-1]
     assert "ADVISOR_PASSES" in finish_sql and finish["status"] == "OK"
+    # The pass records what it ran with, so a reader of the recommendations
+    # (the console, a person) needs no access to the advisor's configuration.
+    assert finish["time_value"] == 1.0 and finish["max_size"] == "2X-Large"
 
 
 def test_a_failed_footprint_refresh_does_not_fail_the_pass(make_config, fake_db, monkeypatch):
@@ -401,7 +408,7 @@ def test_max_size_setting_reaches_the_model(make_config, fake_db):
                 BYTES_SCANNED=obs.gb_scanned * 1024**3)
         )
     db = fake_db(query_results=[rows])
-    cfg = make_config(advisor_max_size="Medium", advisor_time_value=100.0)
+    cfg = make_config(max_size="Medium", time_value=100.0)
     Advisor(db, cfg).run()
 
     written = [p for sql, p in db.executed if "ADVISOR_RECOMMENDATIONS" in sql][0]
@@ -452,3 +459,91 @@ def test_no_advisor_source_can_alter_a_warehouse():
 def test_sigma_is_finite_after_a_real_fit():
     result = simulate(n_jobs=10, rounds=8, seed=1)
     assert math.isfinite(result["noise_sigma"]) and result["noise_sigma"] > 0
+
+
+# -- its own settings ---------------------------------------------------------
+
+
+def test_settings_are_read_from_the_advisors_own_prefix(monkeypatch):
+    monkeypatch.setenv("SNOW_ADVISOR_SCHEMA", "SIZING")
+    monkeypatch.setenv("SNOW_ADVISOR_MAX_SIZE", "Large")
+    cfg = AdvisorConfig.from_env()
+    assert cfg.table("ADVISOR_PASSES") == "OBSERVABILITY.SIZING.ADVISOR_PASSES"
+    assert cfg.max_size == "Large"
+
+
+@pytest.mark.parametrize(
+    "key, value",
+    [("SNOW_ADVISOR_MAX_SIZE", "Enormous"), ("SNOW_ADVISOR_TIME_VALUE", "-1"),
+     ("SNOW_ADVISOR_TIME_VALUE", "nan")],
+)
+def test_bad_settings_are_errors_here(monkeypatch, key, value):
+    """The agent corrects a bad setting and keeps running, because it is the
+    monitor. This is a batch job whose output someone reads: a pass that quietly
+    used a different setting from the one written down would be worse than one
+    that refused to start."""
+    monkeypatch.setenv(key, value)
+    with pytest.raises(ConfigError):
+        AdvisorConfig.from_env()
+
+
+# -- its own deployment file --------------------------------------------------
+
+
+def test_the_shipped_config_renders_completely(tmp_path):
+    written, values = deploy.render_all(out_dir=tmp_path)
+    names = sorted(p.name for p in written)
+    assert names == ["00_schema.sql", "10_tables.sql", "advisor.env"]
+    assert values["advisor.fqn"] == "OBSERVABILITY.ADVISOR"
+    for path in written:
+        assert "<%" not in path.read_text(), f"unrendered token in {path.name}"
+
+
+def test_tables_are_created_in_the_advisors_schema_not_the_agents(tmp_path):
+    written, _ = deploy.render_all(out_dir=tmp_path)
+    tables = next(p for p in written if p.name == "10_tables.sql").read_text()
+    assert "USE SCHEMA OBSERVABILITY.ADVISOR;" in tables
+    assert "SNOW_GENT." not in tables
+
+
+def test_rendered_env_is_exactly_what_the_config_reads(tmp_path, monkeypatch):
+    """Render and the running pass must agree, or a rendered deployment starts
+    on defaults nobody chose."""
+    written, values = deploy.render_all(out_dir=tmp_path)
+    env = next(p for p in written if p.name == "advisor.env").read_text()
+    source = Path(deploy.__file__).with_name("config.py").read_text()
+    for line in env.splitlines():
+        if line and not line.startswith("#"):
+            name, _, value = line.partition("=")
+            assert name in source, f"{name} is rendered but never read"
+            monkeypatch.setenv(name, value)
+
+    cfg = AdvisorConfig.from_env()
+    assert cfg.table("X") == f"{values['advisor.fqn']}.X"
+    assert cfg.time_value == float(values["sizing.time_value_credits_per_hour"])
+    assert cfg.max_size == values["sizing.max_size"]
+
+
+def _variant(tmp_path, **changes):
+    raw = yaml.safe_load(deploy.DEFAULT_VARS.read_text())
+    for dotted, value in changes.items():
+        section, key = dotted.split("__")
+        raw[section][key] = value
+    path = tmp_path / "advisor.yml"
+    path.write_text(yaml.safe_dump(raw))
+    return path
+
+
+@pytest.mark.parametrize(
+    "changes, message",
+    [
+        ({"sizing__max_size": "Enormous"}, "sizing.max_size"),
+        ({"sizing__time_value_credits_per_hour": -1}, "non-negative"),
+        ({"sizing__time_value_credits_per_hour": "lots"}, "must be a number"),
+        ({"advisor__schema": "ADVISOR; DROP SCHEMA X"}, "plain unquoted identifier"),
+        ({"advisor__role": ""}, "missing required"),
+    ],
+)
+def test_invalid_config_is_refused_at_render(tmp_path, changes, message):
+    with pytest.raises(RenderError, match=message):
+        deploy.load_vars(_variant(tmp_path, **changes))

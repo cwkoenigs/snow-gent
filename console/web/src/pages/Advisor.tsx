@@ -295,7 +295,7 @@ export function Advisor() {
           <h2>The advisor has not been set up</h2>
           <p>
             Create its tables with <code>make advisor-sql</code>, then run a first pass with{' '}
-            <code>snow-gent advise --backfill-days 90</code>. Jobs need a JSON query tag carrying{' '}
+            <code>snow-advisor run --backfill-days 90</code>. Jobs need a JSON query tag carrying{' '}
             <code>project</code>, <code>job</code> and <code>run_id</code>.
           </p>
           {data.reason ? <p className="mono">{data.reason}</p> : null}

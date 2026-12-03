@@ -16,11 +16,12 @@ import sys
 import webbrowser
 from pathlib import Path
 
+from snow_core.templates import RenderError
+
 from . import build as b
 from . import config as conf
 from . import preview as pv
 from .layers import read_names, report
-from .render import RenderError
 
 
 def main(argv: list[str] | None = None) -> int:

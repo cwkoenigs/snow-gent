@@ -20,8 +20,9 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from snow_core.db import QUERY_TAG, Db
+
 from .config import Config
-from .db import QUERY_TAG, Db
 from .fingerprint import fingerprint
 
 log = logging.getLogger(__name__)

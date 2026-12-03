@@ -1,0 +1,27 @@
+/* ---------------------------------------------------------------------------
+   00 — The advisor's own schema, and the grants its role needs.
+
+   RENDERED FROM advisor/advisor.yml — do not edit advisor/build/sql/*.sql.
+
+   Run as <% snowflake.admin_role %>. Everything after this file runs as
+   <% advisor.role %>.
+
+   The advisor gets one capability beyond its own schema: reading
+   SNOWFLAKE.ACCOUNT_USAGE. It is granted nothing on any warehouse, so it could
+   not resize one even if its code tried to.
+--------------------------------------------------------------------------- */
+
+USE ROLE <% snowflake.admin_role %>;
+
+CREATE DATABASE IF NOT EXISTS <% advisor.database %>;
+CREATE SCHEMA IF NOT EXISTS <% advisor.fqn %>
+  COMMENT = 'Advisor state: job runs, baselines, footprint, sizing recommendations';
+
+GRANT USAGE ON DATABASE <% advisor.database %> TO ROLE <% advisor.role %>;
+GRANT USAGE ON SCHEMA   <% advisor.fqn %>      TO ROLE <% advisor.role %>;
+GRANT CREATE TABLE, CREATE VIEW ON SCHEMA <% advisor.fqn %> TO ROLE <% advisor.role %>;
+GRANT USAGE ON WAREHOUSE <% advisor.warehouse %> TO ROLE <% advisor.role %>;
+
+/* QUERY_HISTORY and ACCESS_HISTORY. Idempotent, and already in place if the
+   role is the agent's. */
+GRANT IMPORTED PRIVILEGES ON DATABASE SNOWFLAKE TO ROLE <% advisor.role %>;

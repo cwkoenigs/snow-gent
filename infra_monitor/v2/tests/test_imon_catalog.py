@@ -5,12 +5,14 @@ import re
 import textwrap
 
 import pytest
-from helpers import paths_for, unescape_sql_literal
+from helpers import paths_for
+
 from imon import build
 from imon.build import ROOT
 from imon.catalog import STUB, compile_catalog, expected_columns, load_catalog, stub_sql
 from imon.config import load
-from imon.render import RenderError, sql_literal
+from snow_core.templates import RenderError, sql_literal
+from snow_core.testing import unescape_sql_literal
 
 
 @pytest.fixture(scope="module")

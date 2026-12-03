@@ -5,7 +5,6 @@
     snow-gent run-once    # one cycle, prints a JSON summary
     snow-gent reflect     # the learning pass
     snow-gent feedback    # record a human verdict on an episode
-    snow-gent advise      # learn job sizing from query history; log recommendations
     snow-gent doctor      # verify connectivity, grants, Cortex, and email
 """
 
@@ -14,13 +13,14 @@ from __future__ import annotations
 import argparse
 import json
 import logging
-import os
 import sys
 from pathlib import Path
 from typing import Any
 
+from snow_core.db import Db, connect
+from snow_core.env import load_env_file
+
 from .config import Config, ConfigError
-from .db import Db, connect
 from .reflect import Reflector
 from .render import RenderError, render_all, unused_variables
 from .runner import Runner
@@ -31,24 +31,6 @@ from .server import serve
 #   real env (SPCS service spec)  >  .env (local overrides)  >  build/agent.env
 # .env is listed first precisely so a local override beats the rendered value.
 DEFAULT_ENV_FILES = (Path(".env"), Path("build/agent.env"))
-
-
-def _load_env_file(path: Path) -> int:
-    """Minimal KEY=VALUE loader. Never overrides an already-set variable."""
-    if not path.exists():
-        return 0
-    loaded = 0
-    for raw in path.read_text(encoding="utf-8").splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, _, value = line.partition("=")
-        key = key.strip()
-        value = value.strip().strip('"').strip("'")
-        if key and key not in os.environ:
-            os.environ[key] = value
-            loaded += 1
-    return loaded
 
 
 def _configure_logging(verbose: bool) -> None:
@@ -102,25 +84,6 @@ def main(argv: list[str] | None = None) -> int:
     )
     p_feedback.add_argument("--note", default="", help="why — this is the useful part")
 
-    p_advise = sub.add_parser(
-        "advise",
-        help="learn how jobs respond to warehouse size and log recommendations "
-        "(never changes a warehouse)",
-    )
-    p_advise.add_argument(
-        "--backfill-days",
-        type=int,
-        default=None,
-        metavar="N",
-        help="read N days of query history instead of the last week (use once, on first run)",
-    )
-    p_advise.add_argument(
-        "--simulate",
-        action="store_true",
-        help="run the learner against a synthetic fleet and report how much it "
-        "improves; needs no Snowflake connection",
-    )
-
     sub.add_parser("doctor", help="check configuration and connectivity")
 
     args = parser.parse_args(argv)
@@ -131,17 +94,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "render":
         return _render(args)
 
-    # Likewise needs nothing: it exercises the learner against made-up jobs.
-    if args.command == "advise" and args.simulate:
-        from .advisor.simulator import simulate
-
-        result = simulate()
-        result.pop("excess_cost_by_round")
-        print(json.dumps(result, indent=2))
-        return 0
-
     for env_file in args.env_file or DEFAULT_ENV_FILES:
-        count = _load_env_file(env_file)
+        count = load_env_file(env_file)
         if count:
             logging.getLogger(__name__).info("loaded %d setting(s) from %s", count, env_file)
 
@@ -193,13 +147,6 @@ def main(argv: list[str] | None = None) -> int:
                 "on the next reflection pass."
             )
             return 0
-
-        if args.command == "advise":
-            from .advisor.run import Advisor
-
-            summary = Advisor(db, cfg).run(backfill_days=args.backfill_days)
-            print(json.dumps(summary, indent=2, default=str))
-            return 1 if summary.get("error") else 0
 
         if args.command == "doctor":
             return _doctor(db, cfg)

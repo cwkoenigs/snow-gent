@@ -33,11 +33,12 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any
 
+from snow_core.db import Db
+
 from .agent import TriageAgent
 from .collect import SignalGroup, catch_up_window, collect, default_window
 from .config import Config, severity_at_least
 from .cortex import Cortex
-from .db import Db
 from .memory import Memory, bounded_json
 from .notify import Notifier, format_body
 from .skills import SkillLibrary

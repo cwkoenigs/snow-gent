@@ -9,7 +9,7 @@ import json
 
 import pytest
 
-from snow_gent.config import clamp
+from snow_core.env import clamp
 from snow_gent.cortex import Cortex
 from snow_gent.memory import Memory, bounded_json
 from snow_gent.skills import SkillLibrary

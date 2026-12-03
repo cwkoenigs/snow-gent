@@ -27,8 +27,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from snow_core.templates import render_text
+
 from .dashboard import CATEGORICAL, ORDINAL
-from .render import render_text
 
 Runner = Callable[[str], list[dict[str, Any]]]
 PAGE = Path(__file__).with_name("preview_page.html")

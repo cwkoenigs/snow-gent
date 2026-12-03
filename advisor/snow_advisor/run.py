@@ -1,8 +1,7 @@
 """One advisor pass: read what ran, learn from it, write down what it suggests.
 
-Shaped like `runner.run_once` on purpose — a row in ADVISOR_PASSES for every
-pass, FAILED recorded rather than raised — so the two halves of the system can
-be operated the same way.
+A row in ADVISOR_PASSES for every pass, with FAILED recorded rather than
+raised, so a scheduled pass that breaks leaves evidence instead of silence.
 """
 
 from __future__ import annotations
@@ -10,8 +9,9 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from ..config import Config
-from ..db import Db
+from snow_core.db import Db
+
+from .config import AdvisorConfig
 from .sizing import SizingModel, size_index
 from .store import AdvisorStore
 
@@ -23,7 +23,7 @@ INGEST_DAYS = 7
 
 
 class Advisor:
-    def __init__(self, db: Db, cfg: Config) -> None:
+    def __init__(self, db: Db, cfg: AdvisorConfig) -> None:
         self.cfg = cfg
         self.store = AdvisorStore(db, cfg)
 
@@ -40,12 +40,12 @@ class Advisor:
             # Rebuilt from the log every pass rather than updated in place.
             # There is no model state to corrupt, drift, or migrate, and the
             # same rows always give the same answer.
-            model = SizingModel(self.cfg.advisor_time_value)
+            model = SizingModel(self.cfg.time_value)
             summary["runs_used"] = model.fit(observations)
             summary["jobs_seen"] = len(model.stats)
             summary["noise_sigma"] = round(model.noise.sigma, 4)
 
-            max_size = size_index(self.cfg.advisor_max_size)
+            max_size = size_index(self.cfg.max_size)
             items = []
             for key in sorted(model.stats):
                 rec = model.recommend(key, max_size=max_size if max_size is not None else 0)

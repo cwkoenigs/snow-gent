@@ -9,72 +9,27 @@ from __future__ import annotations
 
 import logging
 import math
-import os
 from dataclasses import dataclass
 from pathlib import Path
 
+from snow_core.env import ConfigError, env_bool, env_csv, env_float, env_int, env_str
+
 log = logging.getLogger(__name__)
+
+__all__ = ["Config", "ConfigError", "SEVERITY_ORDER", "VALID_SOURCES", "severity_at_least"]
 
 SEVERITY_ORDER = ["NOISE", "LOW", "MEDIUM", "HIGH", "CRITICAL"]
 
 VALID_SOURCES = {"event_table", "query_history", "task_history"}
 
 
-class ConfigError(RuntimeError):
-    """Raised when required configuration is missing or contradictory."""
-
-
-def _str(key: str, default: str | None = None, *, required: bool = False) -> str:
-    value = os.environ.get(key, default)
-    if required and not value:
-        raise ConfigError(f"{key} is required but not set")
-    return value or ""
-
-
-def _int(key: str, default: int) -> int:
-    raw = os.environ.get(key)
-    if raw is None or raw == "":
-        return default
-    try:
-        return int(raw)
-    except ValueError as exc:
-        raise ConfigError(f"{key} must be an integer, got {raw!r}") from exc
-
-
-def _float(key: str, default: float) -> float:
-    raw = os.environ.get(key)
-    if raw is None or raw == "":
-        return default
-    try:
-        value = float(raw)
-    except ValueError as exc:
-        raise ConfigError(f"{key} must be a number, got {raw!r}") from exc
-    # float() accepts "nan" and "inf". A NaN threshold makes every comparison
-    # against it False, which silently disables the guardrail it configures.
-    if not math.isfinite(value):
-        raise ConfigError(f"{key} must be a finite number, got {raw!r}")
-    return value
-
-
 def _at_least_one(key: str, default: int) -> int:
     """A budget that must be positive; anything less falls back to the default."""
-    value = _int(key, default)
+    value = env_int(key, default)
     if value < 1:
         log.warning("%s must be at least 1, got %d; using the default of %d", key, value, default)
         return default
     return value
-
-
-def _bool(key: str, default: bool = False) -> bool:
-    raw = os.environ.get(key)
-    if raw is None or raw == "":
-        return default
-    return raw.strip().lower() in {"1", "true", "yes", "on"}
-
-
-def _csv(key: str, default: str = "") -> tuple[str, ...]:
-    raw = os.environ.get(key, default) or ""
-    return tuple(item.strip() for item in raw.split(",") if item.strip())
 
 
 @dataclass(frozen=True)
@@ -110,10 +65,6 @@ class Config:
     max_lessons_retrieved: int
     min_lesson_confidence: float
 
-    # Advisor (recommendations only; see advisor/__init__.py)
-    advisor_time_value: float
-    advisor_max_size: str
-
     # Runtime
     skills_dir: Path
     dry_run: bool
@@ -128,7 +79,7 @@ class Config:
 
     @classmethod
     def from_env(cls) -> Config:
-        sources = _csv("SNOW_GENT_SOURCES", "event_table,query_history,task_history")
+        sources = env_csv("SNOW_GENT_SOURCES", "event_table,query_history,task_history")
         unknown = set(sources) - VALID_SOURCES
         if unknown:
             raise ConfigError(
@@ -137,27 +88,27 @@ class Config:
         if not sources:
             raise ConfigError("SNOW_GENT_SOURCES must name at least one collector")
 
-        min_sev = _str("SNOW_GENT_MIN_SEVERITY_TO_ALERT", "HIGH").upper()
+        min_sev = env_str("SNOW_GENT_MIN_SEVERITY_TO_ALERT", "HIGH").upper()
         if min_sev not in SEVERITY_ORDER:
             raise ConfigError(
                 f"SNOW_GENT_MIN_SEVERITY_TO_ALERT must be one of {SEVERITY_ORDER}, got {min_sev!r}"
             )
 
-        event_table = _str("SNOW_GENT_EVENT_TABLE")
+        event_table = env_str("SNOW_GENT_EVENT_TABLE")
         if "event_table" in sources and not event_table:
             raise ConfigError(
                 "SNOW_GENT_EVENT_TABLE is required when 'event_table' is an enabled source"
             )
 
-        recipients = _csv("SNOW_GENT_ALERT_RECIPIENTS")
-        dry_run = _bool("SNOW_GENT_DRY_RUN", False)
+        recipients = env_csv("SNOW_GENT_ALERT_RECIPIENTS")
+        dry_run = env_bool("SNOW_GENT_DRY_RUN", False)
         if not recipients and not dry_run:
             raise ConfigError(
                 "SNOW_GENT_ALERT_RECIPIENTS is required unless SNOW_GENT_DRY_RUN=true"
             )
 
-        lookback_minutes = _int("SNOW_GENT_LOOKBACK_MINUTES", 15)
-        poll_interval_seconds = _int("SNOW_GENT_POLL_INTERVAL_SECONDS", 300)
+        lookback_minutes = env_int("SNOW_GENT_LOOKBACK_MINUTES", 15)
+        poll_interval_seconds = env_int("SNOW_GENT_POLL_INTERVAL_SECONDS", 300)
         if poll_interval_seconds < 1:
             raise ConfigError("SNOW_GENT_POLL_INTERVAL_SECONDS must be at least 1")
         # The settings below can each be wrong in a way that quietly makes the
@@ -186,56 +137,33 @@ class Config:
         max_iterations = _at_least_one("SNOW_GENT_MAX_ITERATIONS", 12)
         max_groups_per_run = _at_least_one("SNOW_GENT_MAX_GROUPS_PER_RUN", 25)
 
-        # Imported here, not at module top: config is imported by everything,
-        # and the advisor should not be on that path for the alerting loop.
-        from .advisor.sizing import SIZES, size_index
-
-        # A typo in an advisor setting must not take the alerting loop down
-        # with it. The two share this Config and nothing else.
-        advisor_time_value = _float("SNOW_GENT_ADVISOR_TIME_VALUE", 1.0)
-        if advisor_time_value < 0:
-            log.warning(
-                "SNOW_GENT_ADVISOR_TIME_VALUE must not be negative, got %s; using 1.0",
-                advisor_time_value,
-            )
-            advisor_time_value = 1.0
-        advisor_max_size = _str("SNOW_GENT_ADVISOR_MAX_SIZE", "2X-Large")
-        if size_index(advisor_max_size) is None:
-            log.warning(
-                "SNOW_GENT_ADVISOR_MAX_SIZE must be one of %s, got %r; using 2X-Large",
-                list(SIZES), advisor_max_size,
-            )
-            advisor_max_size = "2X-Large"
-
         return cls(
-            database=_str("SNOW_GENT_DATABASE", "OBSERVABILITY"),
-            schema=_str("SNOW_GENT_SCHEMA", "SNOW_GENT"),
-            warehouse=_str("SNOW_GENT_WAREHOUSE", "SNOW_GENT_WH"),
-            role=_str("SNOW_GENT_ROLE", "SNOW_GENT_ROLE"),
+            database=env_str("SNOW_GENT_DATABASE", "OBSERVABILITY"),
+            schema=env_str("SNOW_GENT_SCHEMA", "SNOW_GENT"),
+            warehouse=env_str("SNOW_GENT_WAREHOUSE", "SNOW_GENT_WH"),
+            role=env_str("SNOW_GENT_ROLE", "SNOW_GENT_ROLE"),
             event_table=event_table,
             sources=sources,
             lookback_minutes=lookback_minutes,
             poll_interval_seconds=poll_interval_seconds,
-            cortex_model=_str("SNOW_GENT_CORTEX_MODEL", "claude-4-sonnet"),
-            embed_model=_str("SNOW_GENT_EMBED_MODEL", "snowflake-arctic-embed-m-v1.5"),
-            notification_integration=_str(
+            cortex_model=env_str("SNOW_GENT_CORTEX_MODEL", "claude-4-sonnet"),
+            embed_model=env_str("SNOW_GENT_EMBED_MODEL", "snowflake-arctic-embed-m-v1.5"),
+            notification_integration=env_str(
                 "SNOW_GENT_NOTIFICATION_INTEGRATION", "SNOW_GENT_EMAIL_INT"
             ),
             alert_recipients=recipients,
             max_iterations=max_iterations,
             max_groups_per_run=max_groups_per_run,
-            max_alerts_per_run=_int("SNOW_GENT_MAX_ALERTS_PER_RUN", 5),
-            dedupe_window_minutes=_int("SNOW_GENT_DEDUPE_WINDOW_MINUTES", 120),
+            max_alerts_per_run=env_int("SNOW_GENT_MAX_ALERTS_PER_RUN", 5),
+            dedupe_window_minutes=env_int("SNOW_GENT_DEDUPE_WINDOW_MINUTES", 120),
             min_severity_to_alert=min_sev,
-            max_suppress_hours=_int("SNOW_GENT_MAX_SUPPRESS_HOURS", 168),
-            min_confidence_to_suppress=_float("SNOW_GENT_MIN_CONFIDENCE_TO_SUPPRESS", 0.7),
-            max_lessons_retrieved=_int("SNOW_GENT_MAX_LESSONS", 6),
-            min_lesson_confidence=_float("SNOW_GENT_MIN_LESSON_CONFIDENCE", 0.25),
-            advisor_time_value=advisor_time_value,
-            advisor_max_size=advisor_max_size,
-            skills_dir=Path(_str("SNOW_GENT_SKILLS_DIR", "skills")),
+            max_suppress_hours=env_int("SNOW_GENT_MAX_SUPPRESS_HOURS", 168),
+            min_confidence_to_suppress=env_float("SNOW_GENT_MIN_CONFIDENCE_TO_SUPPRESS", 0.7),
+            max_lessons_retrieved=env_int("SNOW_GENT_MAX_LESSONS", 6),
+            min_lesson_confidence=env_float("SNOW_GENT_MIN_LESSON_CONFIDENCE", 0.25),
+            skills_dir=Path(env_str("SNOW_GENT_SKILLS_DIR", "skills")),
             dry_run=dry_run,
-            health_port=_int("SNOW_GENT_HEALTH_PORT", 8080),
+            health_port=env_int("SNOW_GENT_HEALTH_PORT", 8080),
         )
 
 
@@ -247,22 +175,3 @@ def severity_at_least(severity: str, floor: str) -> bool:
         # Unknown severity from the model: treat conservatively as below floor.
         return False
 
-
-def clamp(value: object, low: float, high: float, default: float) -> float:
-    """Coerce a model-supplied number into [low, high], or `default`.
-
-    Not `min(max(float(x), low), high)`: that expression passes NaN straight
-    through, because every comparison against NaN is False. A NaN confidence
-    then sails past any `confidence < floor` check — and the JSON a model
-    returns can contain NaN, since Python's parser accepts it.
-    """
-    if isinstance(value, bool):
-        # bool is an int subclass; True is not a confidence of 1.0.
-        return default
-    try:
-        number = float(value)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
-        return default
-    if not math.isfinite(number):
-        return default
-    return min(max(number, low), high)

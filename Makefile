@@ -41,7 +41,10 @@ test: ## Run unit tests (no Snowflake connection required)
 	uv run pytest -q
 
 .PHONY: check
-check: lint test render ## Lint, test, and verify templates render
+check: lint test render ## Lint, test, and verify templates render (the agent and the shared core)
+
+.PHONY: check-all
+check-all: check advisor-check monitor-check console-check ## Every piece's checks, in one go
 
 .PHONY: sql
 sql: render ## Apply all rendered DDL in order (build/sql/0*.sql)
@@ -57,18 +60,6 @@ run-once: render ## Run a single monitoring cycle locally
 .PHONY: reflect
 reflect: render ## Run the learning pass (distil lessons from episodes + feedback)
 	uv run snow-gent reflect
-
-.PHONY: advise
-advise: render ## Learn job sizing from query history and log recommendations (changes nothing)
-	uv run snow-gent advise
-
-.PHONY: advise-simulate
-advise-simulate: ## Check the sizing learner against a synthetic fleet (no connection needed)
-	uv run snow-gent advise --simulate
-
-.PHONY: advisor-sql
-advisor-sql: render ## Create the advisor's tables and views (sql/08)
-	snow sql -c $(CONN) -f $(BUILD)/sql/08_advisor.sql
 
 .PHONY: doctor
 doctor: render ## Verify connectivity, grants, Cortex, and the notification integration
@@ -150,6 +141,36 @@ console-status: ## Show the console service status
 .PHONY: console-service-logs
 console-service-logs: ## Tail the console service logs
 	snow sql -c $(CONN) -q "SELECT SYSTEM\$$GET_SERVICE_LOGS('$(CONSOLE_SERVICE)', 0, 'console', 200);"
+
+# --- advisor ----------------------------------------------------------------
+# Learns how each tagged job responds to warehouse size and logs
+# recommendations. A separate piece: its own config (advisor/advisor.yml), its
+# own schema, its own command. Nothing in the agent imports it. No target here
+# needs a connection except advisor-sql and advise.
+
+.PHONY: advisor-render
+advisor-render: ## Render advisor/advisor.yml -> advisor/build/ (SQL + advisor.env)
+	uv run snow-advisor render
+
+.PHONY: advisor-check
+advisor-check: ## Lint + test the advisor (no connection needed)
+	uv run ruff check advisor
+	uv run pytest -q advisor/tests
+
+.PHONY: advisor-sql
+advisor-sql: advisor-render ## Create the advisor's schema, tables and views
+	@for f in advisor/build/sql/*.sql; do \
+		echo "==> $$f"; \
+		snow sql -c $(CONN) -f "$$f" || exit 1; \
+	done
+
+.PHONY: advise
+advise: advisor-render ## Learn job sizing from query history and log recommendations (changes nothing)
+	uv run snow-advisor run
+
+.PHONY: advise-simulate
+advise-simulate: ## Check the sizing learner against a synthetic fleet (no connection needed)
+	uv run snow-advisor simulate
 
 # --- infra_monitor v2 --------------------------------------------------------
 # A Snowsight dashboard over self-adapting views, rendered from

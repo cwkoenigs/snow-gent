@@ -16,13 +16,18 @@ dev = [
 
 [project.scripts]
 snow-gent = "snow_gent.__main__:main"
+snow-advisor = "snow_advisor.__main__:main"
 
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
+# Three packages, one distribution, for now. They ship together because they
+# deploy together; they are kept apart by tests/test_boundaries.py, not by
+# packaging. Splitting one out later is moving its folder and giving it a
+# pyproject of its own.
 [tool.hatch.build.targets.wheel]
-packages = ["src/snow_gent"]
+packages = ["src/snow_core", "src/snow_gent", "advisor/snow_advisor"]
 
 [tool.ruff]
 line-length = 100
@@ -31,6 +36,9 @@ target-version = "py311"
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]
 
+[tool.ruff.lint.isort]
+known-first-party = ["snow_core", "snow_gent", "snow_advisor", "snow_gent_console", "imon"]
+
 [tool.pytest.ini_options]
-pythonpath = ["src"]
+pythonpath = ["src", "advisor"]
 testpaths = ["tests"]

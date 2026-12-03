@@ -15,7 +15,7 @@ import logging
 import re
 from dataclasses import dataclass
 
-from .db import Db
+from snow_core.db import Db
 
 log = logging.getLogger(__name__)
 
