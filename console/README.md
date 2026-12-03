@@ -196,9 +196,14 @@ loop.
 
 The sizing recommendations (changes, suggested trial runs, and the estimate at
 every size for any job), the projects ranked by compute, and what a selected
-project touches. There is no "apply" button. If `sql/08` has not been applied
-the page says the advisor is not set up rather than showing an error. See
-`docs/advisor.md`.
+project touches. There is no "apply" button. If `make advisor-sql` has not been
+run the page says the advisor is not set up rather than showing an error.
+
+The console knows the advisor only by where its tables are:
+`console.advisor_fqn` in `deployment.yml`, rendered into the service as
+`SNOW_GENT_CONSOLE_ADVISOR_FQN`. Unset, it assumes an `ADVISOR` schema in the
+agent's database. Even the two sizing settings shown on the page are read from
+the last pass, not from the advisor's configuration. See `advisor/README.md`.
 
 ### Overview
 

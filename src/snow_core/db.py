@@ -18,24 +18,33 @@ import os
 import re
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 import snowflake.connector
 
-from .config import Config
+
+class ConnectionSettings(Protocol):
+    """What `connect` needs. Each piece's own config satisfies this."""
+
+    database: str
+    schema: str
+    warehouse: str
+    role: str
+
 
 log = logging.getLogger(__name__)
 
 SPCS_TOKEN_PATH = Path("/snowflake/session/token")
 
-# Stamped on every statement this process runs. The query_history collector
-# uses it to leave the agent's own queries out of what it monitors — see
-# `_collect_query_history` for why that matters.
+# Stamped on every statement any piece of this repo runs. The agent's
+# query_history collector uses it to leave these out of what it monitors:
+# otherwise a statement that failed here would be picked up as an error to
+# triage, by a model that may then write another failing statement about it.
 QUERY_TAG = "snow-gent"
 
-# The longest any one statement may run. Nothing the agent issues legitimately
-# takes this long; a statement that does is stuck, and without a bound it holds
-# the single-threaded service loop forever while /healthz keeps answering "ok".
+# The longest any one statement may run. Nothing issued here legitimately takes
+# this long; a statement that does is stuck, and without a bound it holds a
+# single-threaded service loop forever while its health check keeps answering.
 STATEMENT_TIMEOUT_SECONDS = 600
 
 
@@ -64,7 +73,7 @@ def _private_key_bytes() -> bytes | None:
     )
 
 
-def connect(cfg: Config) -> snowflake.connector.SnowflakeConnection:
+def connect(cfg: ConnectionSettings) -> snowflake.connector.SnowflakeConnection:
     """Open a connection using whichever credential path is available."""
     base: dict[str, Any] = {
         "database": cfg.database,
@@ -123,9 +132,10 @@ def connect(cfg: Config) -> snowflake.connector.SnowflakeConnection:
 class Db:
     """Thin wrapper returning dict rows, with a read-only escape hatch.
 
-    `query_readonly` is what backs the agent's SQL tool. It refuses anything
-    that is not a single SELECT/WITH statement, so a prompt-injected log line
-    cannot talk the model into mutating anything.
+    `query_readonly` runs SQL that was not written by a person who can be
+    trusted with it — the agent's SQL tool is the case it exists for. It
+    refuses anything that is not a single SELECT/WITH statement, so a
+    prompt-injected log line cannot talk a model into mutating anything.
     """
 
     def __init__(self, conn: snowflake.connector.SnowflakeConnection) -> None:

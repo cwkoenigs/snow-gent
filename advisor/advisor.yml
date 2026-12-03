@@ -1,0 +1,34 @@
+# ---------------------------------------------------------------------------
+# The advisor's deployment — the only place its identifiers and settings live.
+#
+#     make advisor-render     ->  advisor/build/   (SQL + advisor.env)
+#     make advisor-sql        apply it
+#     make advise             run a pass
+#
+# Nothing here is shared with deployment.yml. The advisor is a separate piece:
+# it reads SNOWFLAKE.ACCOUNT_USAGE and writes to its own schema, and could be
+# lifted out of this repo with this folder.
+# ---------------------------------------------------------------------------
+
+snowflake:
+  # Creates the schema and grants it. Everything after that runs as advisor.role.
+  admin_role: ACCOUNTADMIN
+
+advisor:
+  database: OBSERVABILITY
+  schema: ADVISOR
+
+  # The role a pass runs as. It needs IMPORTED PRIVILEGES on the SNOWFLAKE
+  # database (to read ACCOUNT_USAGE) and nothing on what it observes. Reusing
+  # the agent's role works, since sql/00 already grants it that; a dedicated
+  # role is cleaner once this is split out.
+  role: SNOW_GENT_ROLE
+  warehouse: SNOW_GENT_WH
+
+sizing:
+  # What an hour of a job's runtime is worth, in credits. This is the whole
+  # trade-off: at 0 the advisor only minimises compute spend and favours small
+  # warehouses; higher values make it willing to pay for speed.
+  time_value_credits_per_hour: 1.0
+  # Never recommend or suggest trying anything larger than this.
+  max_size: 2X-Large

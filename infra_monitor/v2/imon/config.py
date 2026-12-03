@@ -14,7 +14,7 @@ from typing import Any
 
 import yaml
 
-from .render import RenderError, Values, flatten, sql_literal
+from snow_core.templates import RenderError, Values, flatten, sql_literal
 
 # Unquoted Snowflake identifiers, uppercase. `$` is legal in Snowflake but is
 # refused here: the monitor's database name is embedded in a regex (the self

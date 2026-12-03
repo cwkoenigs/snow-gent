@@ -249,15 +249,21 @@ def feedback_backlog(db: ReadOnlyDb, cfg: Config) -> dict:
 
 # --------------------------------------------------------------------------
 # Advisor: the job map, and what the sizing learner suggests
+#
+# The advisor is a separate piece with its own schema. The console knows only
+# where its tables are (`advisor_fqn`) and what columns they have — it imports
+# nothing from the advisor, so either can change without the other noticing
+# anything but the table contract.
 # --------------------------------------------------------------------------
 
 
-def advisor_last_pass(db: ReadOnlyDb, cfg: Config) -> dict:
+def advisor_last_pass(db: ReadOnlyDb, advisor_fqn: str) -> dict:
     rows = db.query(
         f"""
         SELECT PASS_ID, STARTED_AT, FINISHED_AT, STATUS, RUNS_USED, JOBS_SEEN,
-               RECOMMENDATIONS, CHANGES, EXPERIMENTS, NOISE_SIGMA, ERROR
-        FROM {cfg.table('ADVISOR_PASSES')}
+               RECOMMENDATIONS, CHANGES, EXPERIMENTS, NOISE_SIGMA,
+               TIME_VALUE_CREDITS_PER_HOUR, MAX_SIZE, ERROR
+        FROM {advisor_fqn}.ADVISOR_PASSES
         ORDER BY STARTED_AT DESC
         LIMIT 1
         """
@@ -265,7 +271,7 @@ def advisor_last_pass(db: ReadOnlyDb, cfg: Config) -> dict:
     return rows[0] if rows else {}
 
 
-def advisor_recommendations(db: ReadOnlyDb, cfg: Config, limit: int = 500) -> list[dict]:
+def advisor_recommendations(db: ReadOnlyDb, advisor_fqn: str, limit: int = 500) -> list[dict]:
     """The newest recommendation per job. Changes first, then trials, then keeps."""
     return db.query(
         f"""
@@ -273,7 +279,7 @@ def advisor_recommendations(db: ReadOnlyDb, cfg: Config, limit: int = 500) -> li
                EXPLORE_SIZE, SAVING_FRACTION, CURRENT_SECONDS, RECOMMENDED_SECONDS,
                CURRENT_CREDITS, RECOMMENDED_CREDITS, RUNS_OBSERVED, RATIONALE,
                ESTIMATES, CREATED_AT
-        FROM {cfg.table('ADVISOR_LATEST_RECOMMENDATIONS')}
+        FROM {advisor_fqn}.ADVISOR_LATEST_RECOMMENDATIONS
         ORDER BY IFF(KIND = 'CHANGE', 0, IFF(EXPLORE_SIZE IS NOT NULL, 1, 2)),
                  SAVING_FRACTION DESC, PROJECT, JOB
         LIMIT {int(limit)}
@@ -281,7 +287,7 @@ def advisor_recommendations(db: ReadOnlyDb, cfg: Config, limit: int = 500) -> li
     )
 
 
-def advisor_projects(db: ReadOnlyDb, cfg: Config) -> list[dict]:
+def advisor_projects(db: ReadOnlyDb, advisor_fqn: str) -> list[dict]:
     """One row per project: how much it runs and what it runs on."""
     return db.query(
         f"""
@@ -293,7 +299,7 @@ def advisor_projects(db: ReadOnlyDb, cfg: Config) -> list[dict]:
                SUM(BYTES_SCANNED) / POWER(1024, 3) AS GB_SCANNED,
                COUNT_IF(FAILED_QUERIES > 0)    AS RUNS_WITH_FAILURES,
                MAX(FINISHED_AT)                AS LAST_RUN_AT
-        FROM {cfg.table('ADVISOR_JOB_RUNS')}
+        FROM {advisor_fqn}.ADVISOR_JOB_RUNS
         WHERE FINISHED_AT > DATEADD('day', -30, CURRENT_TIMESTAMP())
         GROUP BY PROJECT
         ORDER BY EXECUTION_SECONDS DESC
@@ -302,14 +308,16 @@ def advisor_projects(db: ReadOnlyDb, cfg: Config) -> list[dict]:
     )
 
 
-def advisor_footprint(db: ReadOnlyDb, cfg: Config, project: str, limit: int = 500) -> list[dict]:
+def advisor_footprint(
+    db: ReadOnlyDb, advisor_fqn: str, project: str, limit: int = 500
+) -> list[dict]:
     """Everything one project touched. Reads the snapshot the advisor pass
     refreshes, not the live view: the view scans a month of account history,
     which is no query to run from a dashboard."""
     return db.query(
         f"""
         SELECT JOB, ENV, OBJECT_DOMAIN, OBJECT_NAME, DIRECTION, QUERIES, FIRST_SEEN, LAST_SEEN
-        FROM {cfg.table('ADVISOR_FOOTPRINT')}
+        FROM {advisor_fqn}.ADVISOR_FOOTPRINT
         WHERE PROJECT = %(project)s
         ORDER BY OBJECT_DOMAIN, OBJECT_NAME, DIRECTION
         LIMIT {int(limit)}

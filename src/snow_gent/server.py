@@ -21,8 +21,9 @@ from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from typing import Any
 
+from snow_core.db import Db, connect
+
 from .config import Config
-from .db import Db, connect
 from .reflect import Reflector
 from .runner import Runner
 

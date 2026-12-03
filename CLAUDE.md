@@ -5,11 +5,41 @@ code in this repository.
 
 ## What this is
 
-A log-monitoring agent that runs inside Snowflake (SPCS), triages errors with
-Cortex, alerts via email, and learns from human feedback. An
-operations console lives under `console/`. See `README.md` for the overview,
-`docs/architecture.md` for the component map, and `console/README.md` for the
-console.
+Tooling for operating a Snowflake estate too large to hold in your head. Four
+pieces, each answering a different question, on one shared core:
+
+| Piece | Question | Lives in | Config |
+|---|---|---|---|
+| **Agent** | What is breaking? | `src/snow_gent/`, `sql/`, `skills/` | `deployment.yml` |
+| **Advisor** | What does each job cost, and what should it run on? | `advisor/` | `advisor/advisor.yml` |
+| **Infra monitor** | What exists, and how is it organised? | `infra_monitor/v2/` | `infra_monitor/v2/monitor.yml` |
+| **Console** | How do people see and steer it? | `console/` | (reads the agent's) |
+| *Core* | *shared by all four* | `src/snow_core/` | — |
+
+They share a repo because they deploy together and change together, not
+because they are one program. See `README.md` for the overview and
+`docs/architecture.md` for the component map.
+
+## The pieces stay separable
+
+**Core imports none of the pieces. Each piece imports core and no other piece.**
+`tests/test_boundaries.py` enforces it by parsing every import.
+
+Each piece has its own folder, its own config file, and its own Snowflake
+schema, so any of them can be lifted into its own repo by moving its folder.
+That only stays true if nothing reaches across. The rule is not style: when the
+advisor borrowed the agent's config, a typo in a sizing setting could stop the
+alerting service.
+
+- Two pieces need the same code → it goes in `snow_core`, which must not name
+  or know about any piece.
+- One piece needs another's data → it reads the other's **tables**. The console
+  knows the advisor only as `console.advisor_fqn`, a schema name.
+- Two exceptions exist, both in the console and both written out in the test:
+  it may import `snow_gent.config` (the agent's settings, nothing that acts),
+  and `demo.py` may import the advisor's model to generate realistic demo rows.
+
+Do not add a third exception to make something convenient.
 
 ## Commands
 
@@ -20,10 +50,21 @@ make render     # deployment.yml -> build/ (and snowflake.yml at the repo root)
 make run-once   # one cycle against a real account (needs .env for credentials)
 make reflect    # the learning pass (credit assignment, distillation, retirement)
 make doctor     # verify connectivity, grants, Cortex, notification integration
-make advise     # learn job sizing from query history; log recommendations
-make advise-simulate  # check the sizing learner on a synthetic fleet (no connection)
 make sql        # render, then apply build/sql/0*.sql in order
 make build      # docker build --platform linux/amd64
+make check-all  # every piece's checks in one go
+```
+
+`make check` covers the agent and the shared core, including the boundary test.
+
+The advisor is a separate piece with its own commands:
+
+```bash
+make advisor-render    # advisor/advisor.yml -> advisor/build/ (SQL + advisor.env)
+make advisor-check     # ruff + pytest on the advisor (no connection)
+make advisor-sql       # create its schema, tables and views
+make advise            # read query history, learn, log recommendations
+make advise-simulate   # check the sizing learner on a synthetic fleet (no connection)
 ```
 
 The console is a separate app with separate checks:
@@ -47,11 +88,16 @@ make monitor-sql       # apply as the connection's role; then make monitor-statu
 make monitor-preview   # snapshot the live views into build/preview.html (local only)
 ```
 
-Always run `make check` before finishing a change; run `make console-check` too
-if you touched `console/`, and `make monitor-check` if you touched
-`infra_monitor/v2/`.
+Always run `make check` before finishing a change, plus the check for any
+piece you touched: `make advisor-check` for `advisor/`, `make console-check`
+for `console/`, `make monitor-check` for `infra_monitor/v2/`. A change to
+`src/snow_core/` can break all of them, so run `make check-all`.
 
-## Configuration lives in exactly one place
+## Configuration lives in exactly one place per piece
+
+This section is about the agent and console. The advisor (`advisor.yml`) and
+the monitor (`monitor.yml`) follow the same rules with their own file, and all
+three render through `snow_core.templates`.
 
 `deployment.yml` declares every Snowflake identifier. `sql/*.sql.tmpl`, the SPCS
 service specs (agent *and* console), and the agent's environment are all
@@ -133,9 +179,8 @@ have the shape the contract asks for. `test_run_loop.py` and
 `test_agent_contract.py` pin it.
 
 **A bad setting must not stop the monitor.** Values that would quietly make the
-agent do less (a lookback shorter than the poll interval, a zero budget, an
-invalid advisor setting) are refused by `render.py` and *corrected with a
-warning* by `Config.from_env`. Strict at the desk, forgiving in the service: a
+agent do less (a lookback shorter than the poll interval, a zero budget) are
+refused by `render.py` and *corrected with a warning* by `Config.from_env`. Strict at the desk, forgiving in the service: a
 crash-looping monitor is total blindness, which is worse than the blind spot
 the check was guarding against. Do not turn the runtime corrections back into
 errors. `test_render.py` pins that the two agree on the shipped config.
@@ -166,8 +211,11 @@ with no connection. Its invariants:
   and `npm` each want their own manifest. The Dockerfile builds the web bundle
   and serves it from the same FastAPI process — one image, one port.
 - **Build the console image from the repo root** (`-f console/Dockerfile .`) —
-  it imports `snow_gent`, so the agent's source must be in the build context.
-  The Makefile target does this already.
+  it imports `snow_core` and `snow_gent.config`, so that source must be in the
+  build context. The Makefile target does this already.
+- **It knows the advisor by its tables alone.** `console.advisor_fqn` in
+  `deployment.yml` says where they are. The served app imports nothing from
+  the advisor.
 - **Health is derived, not reported.** `_derive_health` in `app.py` works out
   state from run history alone; an empty window reads `unknown`, never `ok` —
   a dead agent must not look healthy. `test_health.py` pins it.
@@ -180,12 +228,19 @@ with no connection. Its invariants:
 kept ready to retry; the working path is the SPCS service in
 `sql/07_console_service.sql.tmpl`. Details in `console/README.md`.
 
-## The advisor (`src/snow_gent/advisor/`)
+## The advisor (`advisor/`)
 
 Learns how each tagged job's runtime responds to warehouse size and logs
 recommendations. A contextual bandit written from scratch, no numpy. See
-`docs/advisor.md`. Its invariants:
+`advisor/README.md`. It has its own config (`advisor.yml`), schema, command
+(`snow-advisor`) and tests; it ships in the agent's image as a second entry
+point. Its invariants:
 
+- **A bad setting is an error here**, unlike the agent. This is a batch job
+  whose output someone reads; a pass that quietly ran with a different setting
+  from the one written down is worse than one that refuses to start.
+- **Each pass records the settings it ran with** in `ADVISOR_PASSES`. Readers
+  such as the console take the trade-off from there, not from config.
 - **Recommend-only, structurally.** `store.py` writes to `ADVISOR_*` tables and
   nothing else. `test_advisor.py` fails if any file in the package contains a
   warehouse-changing statement. Acting on a recommendation is an argued change
@@ -202,7 +257,9 @@ recommendations. A contextual bandit written from scratch, no numpy. See
 - **Check the learner in the simulator** (`make advise-simulate`) after any
   change to `bandit.py` or `sizing.py`. It is the only place a recommendation
   can be compared against the truth.
-- It is separate from the alerting loop: nothing in `runner.py` imports it.
+- It is separate from the alerting loop: nothing in `snow_gent` imports it,
+  and it imports nothing from `snow_gent`. The boundary test checks both, and
+  that importing the agent does not load it.
 
 ## The infrastructure monitor (`infra_monitor/v2/`)
 
@@ -227,8 +284,8 @@ sample; leave it as reference. Its invariants:
   empty view (zero reads → cleanup candidate) is gated on the view having
   rows — not on its source, since a source can be readable and empty.
 - **Separate from the agent.** Nothing in `src/` imports it and neither image
-  contains it. `imon/render.py` mirrors `snow_gent/render.py` deliberately: it
-  is the first piece to extract when the shared framework is pulled out.
+  contains it. It renders through `snow_core.templates`, the same engine the
+  agent and advisor use; `imon/config.py` keeps what is specific to it.
 
 The `configure-infra-monitor` and `add-monitor-view` skills walk through setup
 and extension.
@@ -237,7 +294,8 @@ and extension.
 
 - Python 3.11+, `uv`, ruff (line length 100).
 - Agent dependencies stay minimal — the connector and PyYAML. This ships as a
-  container image; think before adding to it. (The console has its own
+  container image; think before adding to it. The core and the advisor hold to
+  the same two. (The console has its own
   dependency set under `console/api` and `console/web`.)
 - SQL in `sql/` is numbered and idempotent. Re-running should be safe.
 - Prompts live in `agent.py` (`SYSTEM_PROMPT`) and `reflect.py`
@@ -267,9 +325,10 @@ sensible default, declare it under `behavior:` (or the right section) in
 
 ## Testing
 
-Tests must not require a Snowflake connection — this holds for the agent suite
-(`tests/`) and the console suite (`console/api/tests/`) alike. Stub the model
-(see `StubCortex` in `test_agent_loop.py`) and the memory layer.
+Tests must not require a Snowflake connection — this holds for every piece's
+suite. Stub the model (see `StubCortex` in `test_agent_loop.py`) and the memory
+layer; use `snow_core.testing.FakeDb` for the database. Each piece's tests live
+with it and build that piece's own config, never another's.
 
 The suite deliberately concentrates on the boundaries where things go wrong:
 fingerprint stability, the read-only SQL guard against injection and statement

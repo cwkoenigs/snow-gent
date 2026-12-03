@@ -5,11 +5,11 @@ tag. ACCOUNT_USAGE rather than the INFORMATION_SCHEMA functions the alerting
 collectors use, because the trade-off is the opposite one: this needs months of
 history and does not care about a 45-minute lag.
 
-Writes: ADVISOR_JOB_RUNS, ADVISOR_PASSES, ADVISOR_RECOMMENDATIONS. Those three
-tables, in the agent's own schema, are the complete list. There is no method
-here that alters a warehouse, and adding one is not a small change — it is the
-point at which recommendations become actions, and it needs the same kind of
-deterministic gate that `runner._enforce` puts in front of alerts.
+Writes: ADVISOR_JOB_RUNS, ADVISOR_PASSES, ADVISOR_RECOMMENDATIONS and
+ADVISOR_FOOTPRINT. Those tables, in the advisor's own schema, are the complete
+list. There is no method here that alters a warehouse, and adding one is not a
+small change — it is the point at which recommendations become actions, and it
+needs a deterministic gate in front of it before any model output reaches it.
 """
 
 from __future__ import annotations
@@ -19,8 +19,9 @@ import logging
 import uuid
 from typing import Any
 
-from ..config import Config
-from ..db import Db
+from snow_core.db import Db
+
+from .config import AdvisorConfig
 from .sizing import Observation, Recommendation, size_index
 
 log = logging.getLogger(__name__)
@@ -41,7 +42,7 @@ JobKey = tuple[str, str, str, str]   # project, job, env, warehouse
 
 
 class AdvisorStore:
-    def __init__(self, db: Db, cfg: Config) -> None:
+    def __init__(self, db: Db, cfg: AdvisorConfig) -> None:
         self.db = db
         self.cfg = cfg
 
@@ -172,6 +173,7 @@ class AdvisorStore:
                 RUNS_USED = %(runs)s, JOBS_SEEN = %(jobs)s,
                 RECOMMENDATIONS = %(recs)s, CHANGES = %(changes)s,
                 EXPERIMENTS = %(experiments)s, NOISE_SIGMA = %(sigma)s,
+                TIME_VALUE_CREDITS_PER_HOUR = %(time_value)s, MAX_SIZE = %(max_size)s,
                 ERROR = %(error)s
             WHERE PASS_ID = %(id)s
             """,
@@ -184,6 +186,10 @@ class AdvisorStore:
                 "changes": summary.get("changes", 0),
                 "experiments": summary.get("experiments", 0),
                 "sigma": summary.get("noise_sigma"),
+                # What this pass actually ran with. Readers of the
+                # recommendations take the trade-off from here, not from config.
+                "time_value": self.cfg.time_value,
+                "max_size": self.cfg.max_size,
                 "error": summary.get("error"),
             },
         )

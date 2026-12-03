@@ -6,7 +6,7 @@ messages that an attacker may control. These tests pin the boundary.
 
 import pytest
 
-from snow_gent.db import Db, _assert_single_select, _strip_comments
+from snow_core.db import Db, _assert_single_select, _strip_comments
 
 
 @pytest.mark.parametrize(

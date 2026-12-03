@@ -14,10 +14,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from snow_core.templates import render_templates, sql_literal, unrendered_tokens
+
 from . import catalog as cat
 from . import config as conf
 from . import dashboard
-from .render import render_templates, sql_literal, unrendered_tokens
 
 ROOT = Path(__file__).resolve().parent.parent
 DASH_FILE = "infra_monitor.dash"

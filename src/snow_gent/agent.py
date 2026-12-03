@@ -23,8 +23,10 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
+from snow_core.env import clamp
+
 from .collect import SignalGroup
-from .config import Config, clamp
+from .config import Config
 from .cortex import Cortex
 from .memory import Lesson, Memory
 from .skills import SkillLibrary

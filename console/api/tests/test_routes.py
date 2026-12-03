@@ -206,7 +206,7 @@ def test_advisor_estimates_arrive_as_a_list_not_a_string(client, db):
 
 
 def test_advisor_not_set_up_is_reported_not_raised(client, db):
-    """sql/08 is optional. Before it is applied the tables do not exist, and
+    """The advisor is optional. Before `make advisor-sql` its tables do not exist, and
     that is a state to show, not an error page."""
     db.fail_on = "ADVISOR_PASSES"
     response = client.get("/api/advisor")
@@ -253,3 +253,47 @@ def test_demo_mode_serves_every_page_and_takes_a_verdict(cfg):
     assert posted.status_code == 201
     still_waiting = demo.get("/api/episodes", params={"hours": 168}).json()["episodes"]
     assert target not in {e["episode_id"] for e in still_waiting}
+
+
+# -- the console knows the advisor by its tables alone ------------------------
+
+
+def test_advisor_tables_are_read_from_the_advisors_schema(cfg, db, monkeypatch):
+    """The advisor has its own schema. The console is told where it is and
+    nothing else; it must not look for those tables beside the agent's."""
+    monkeypatch.setenv("SNOW_GENT_CONSOLE_ADVISOR_FQN", "COST_DB.SIZING")
+    TestClient(create_app(cfg, db)).get("/api/advisor")
+
+    advisor_sql = [sql for sql, _ in db.statements if "ADVISOR_" in sql]
+    assert advisor_sql
+    for sql in advisor_sql:
+        assert "COST_DB.SIZING.ADVISOR_" in sql
+        assert f"{cfg.database}.{cfg.schema}.ADVISOR_" not in sql
+
+
+def test_the_advisor_schema_defaults_beside_the_agents_database(cfg, db, monkeypatch):
+    monkeypatch.delenv("SNOW_GENT_CONSOLE_ADVISOR_FQN", raising=False)
+    TestClient(create_app(cfg, db)).get("/api/advisor")
+    assert any(f"{cfg.database}.ADVISOR.ADVISOR_PASSES" in sql for sql, _ in db.statements)
+
+
+@pytest.mark.parametrize("bad", ["JUST_A_SCHEMA", "A.B; DROP TABLE X", "A.B.C", "A.'B'"])
+def test_a_malformed_advisor_schema_is_refused_at_startup(cfg, db, monkeypatch, bad):
+    """It is substituted into SQL as an identifier, so it has to be one."""
+    from snow_gent.config import ConfigError
+
+    monkeypatch.setenv("SNOW_GENT_CONSOLE_ADVISOR_FQN", bad)
+    with pytest.raises(ConfigError, match="ADVISOR_FQN"):
+        create_app(cfg, db)
+
+
+def test_sizing_settings_shown_come_from_the_pass_not_from_config(client, db):
+    """The console holds none of the advisor's settings. What a pass ran with
+    is recorded on the pass."""
+    db.rows["ADVISOR_PASSES"] = [
+        {"PASS_ID": "P-1", "STATUS": "OK", "TIME_VALUE_CREDITS_PER_HOUR": 4.0,
+         "MAX_SIZE": "Large"}
+    ]
+    body = client.get("/api/advisor").json()
+    assert body["time_value_credits_per_hour"] == 4.0
+    assert body["max_size"] == "Large"

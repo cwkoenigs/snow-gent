@@ -16,11 +16,10 @@ import logging
 import sys
 from pathlib import Path
 
-# Reuse the agent's env-file loader rather than writing a second one. It is
-# private, but the alternative is two loaders that drift on precedence rules —
-# and precedence is the part that actually bites (a stale build/agent.env
-# quietly overriding .env would point the console at the wrong account).
-from snow_gent.__main__ import _load_env_file
+# The same env-file loader every piece uses, so precedence cannot drift between
+# them — and precedence is the part that bites (a stale build/agent.env quietly
+# overriding .env would point the console at the wrong account).
+from snow_core.env import load_env_file
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_ENV_FILES = (REPO_ROOT / ".env", REPO_ROOT / "build" / "agent.env")
@@ -60,7 +59,7 @@ def main(argv: list[str] | None = None) -> int:
         )
     else:
         for env_file in args.env_file or DEFAULT_ENV_FILES:
-            count = _load_env_file(env_file)
+            count = load_env_file(env_file)
             if count:
                 logging.getLogger(__name__).info("loaded %d setting(s) from %s", count, env_file)
 

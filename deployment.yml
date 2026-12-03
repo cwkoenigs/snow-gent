@@ -82,6 +82,11 @@ console:
   # --- SPCS service (the live path, sql/07) ---
   service_name: SNOW_GENT_CONSOLE_SVC
 
+  # Where the advisor keeps its tables: <advisor.database>.<advisor.schema>
+  # from advisor/advisor.yml. The Advisor page reads them; nothing else here
+  # knows the advisor exists.
+  advisor_fqn: OBSERVABILITY.ADVISOR
+
   # --- Snowflake App Runtime (deploy/snowflake.yml.tmpl) ---
   # Currently blocked upstream: the builder detects the project correctly, then
   # fails with `sh: pip: not found` inside its own python:fastapi image. Kept
@@ -105,16 +110,6 @@ console:
   # commented block in deploy/snowflake.yml.tmpl. Left declared so the name has
   # one home if you do need it.
   build_eai: SNOW_GENT_BUILD_EAI
-
-# The advisor learns how each tagged job's runtime responds to warehouse size
-# and logs recommendations. It never changes a warehouse. See docs/advisor.md.
-advisor:
-  # What an hour of a job's runtime is worth, in credits. This is the whole
-  # trade-off: at 0 the advisor only minimises compute spend and favours small
-  # warehouses; higher values make it willing to pay for speed.
-  time_value_credits_per_hour: 1.0
-  # Never recommend or suggest trying anything larger than this.
-  max_size: 2X-Large
 
 behavior:
   poll_interval_seconds: 300

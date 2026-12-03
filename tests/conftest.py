@@ -13,6 +13,7 @@ import os
 
 import pytest
 
+from snow_core.testing import FakeDb
 from snow_gent.config import Config
 
 
@@ -34,35 +35,6 @@ def make_config(tmp_path, monkeypatch):
         return dataclasses.replace(cfg, skills_dir=tmp_path, **overrides)
 
     return _make
-
-
-class FakeDb:
-    """A Db stand-in that records statements instead of executing them.
-
-    Enough to construct a Runner and exercise the guardrail logic, which is
-    pure decision-making and touches the database only through Memory.
-    """
-
-    def __init__(self, query_results: list | None = None) -> None:
-        self.executed: list[tuple[str, dict]] = []
-        self.queries: list[tuple[str, dict]] = []
-        self.query_results = query_results or []
-
-    def query(self, sql, params=None):
-        self.queries.append((sql, params or {}))
-        return self.query_results.pop(0) if self.query_results else []
-
-    def execute(self, sql, params=None):
-        self.executed.append((sql, params or {}))
-
-    def executemany(self, sql, rows):
-        self.executed.extend((sql, row) for row in rows)
-
-    def scalar(self, sql, params=None):
-        return None
-
-    def close(self):
-        pass
 
 
 @pytest.fixture

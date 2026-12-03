@@ -8,7 +8,8 @@ from datetime import UTC, datetime
 
 import pytest
 
-from snow_gent.__main__ import DEFAULT_ENV_FILES, _load_env_file
+from snow_core.env import load_env_file
+from snow_gent.__main__ import DEFAULT_ENV_FILES
 from snow_gent.collect import SignalGroup
 from snow_gent.notify import format_body
 
@@ -30,8 +31,8 @@ def test_local_override_wins_over_the_rendered_value(tmp_path, monkeypatch):
 
     import os
 
-    _load_env_file(dotenv)
-    _load_env_file(rendered)
+    load_env_file(dotenv)
+    load_env_file(rendered)
     try:
         assert os.environ["SNOW_GENT_LOOKBACK_MINUTES"] == "60"
         assert os.environ["SNOW_GENT_SCHEMA"] == "S", "non-conflicting keys still load"
@@ -49,7 +50,7 @@ def test_a_real_environment_variable_always_wins(tmp_path, monkeypatch):
 
     import os
 
-    _load_env_file(env_file)
+    load_env_file(env_file)
     assert os.environ["SNOW_GENT_SCHEMA"] == "FROM_SPCS"
 
 
@@ -60,7 +61,7 @@ def test_loader_ignores_comments_and_blank_lines(tmp_path, monkeypatch):
 
     import os
 
-    assert _load_env_file(env_file) == 1
+    assert load_env_file(env_file) == 1
     try:
         assert os.environ["SNOW_GENT_X"] == "quoted"
     finally:

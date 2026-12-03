@@ -24,7 +24,7 @@ from typing import Any
 
 import yaml
 
-from .render import TOKEN, RenderError, render_text, sql_literal
+from snow_core.templates import TOKEN, RenderError, render_text, sql_literal
 
 SOURCES = ("ACCOUNT_USAGE", "INFO_SCHEMA_PER_DB", "INFO_SCHEMA_FUNCTION", "DERIVED")
 STUB = "STUB"

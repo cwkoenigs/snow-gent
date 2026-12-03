@@ -6,29 +6,31 @@ declared once in `deployment.yml` and substituted into the SQL and the service
 spec from there. Renaming the database becomes a one-line edit rather than a
 grep across eight files and a hope that you caught every occurrence.
 
-Template syntax is `<% dotted.path %>`, chosen because it collides with nothing
-in SQL — `$$` delimits procedure bodies, `%(name)s` is the connector's bind
-syntax, and `${...}` shows up in shell blocks. It also matches the Snowflake
-CLI's own templating convention.
-
-Unknown variables are a hard error. A template that silently renders `<% typo %>`
-into production SQL is exactly the failure this module exists to prevent.
+The template engine itself lives in `snow_core.templates` and is shared with
+the other pieces of this repo. What is here is the agent's own deployment: the
+required fields, the validation, the derived values, and the mapping from
+`deployment.yml` to the environment the agent reads.
 """
 
 from __future__ import annotations
 
 import logging
-import re
 from pathlib import Path
 from typing import Any
 
 import yaml
 
+from snow_core.templates import (
+    TEMPLATE_SUFFIX,
+    TOKEN,
+    RenderError,
+    flatten,
+    render_templates,
+    render_text,
+    write_rendered,
+)
+
 log = logging.getLogger(__name__)
-
-TOKEN = re.compile(r"<%\s*([a-zA-Z_][\w.]*)\s*%>")
-
-TEMPLATE_SUFFIX = ".tmpl"
 
 # Templates for `snow app deploy`. Rendered beside the sources they bundle
 # rather than into build/ — see render_all for why that exception exists.
@@ -59,8 +61,6 @@ ENV_MAP: dict[str, str] = {
     "SNOW_GENT_MAX_SUPPRESS_HOURS": "behavior.max_suppress_hours",
     "SNOW_GENT_MIN_CONFIDENCE_TO_SUPPRESS": "behavior.min_confidence_to_suppress",
     "SNOW_GENT_DRY_RUN": "behavior.dry_run",
-    "SNOW_GENT_ADVISOR_TIME_VALUE": "advisor.time_value_credits_per_hour",
-    "SNOW_GENT_ADVISOR_MAX_SIZE": "advisor.max_size",
     "SNOW_GENT_HEALTH_PORT": "service.health_port",
 }
 
@@ -101,10 +101,6 @@ REQUIRED_PATHS = (
 )
 
 
-class RenderError(RuntimeError):
-    """Raised for a missing variable, an unknown token, or a malformed file."""
-
-
 # --------------------------------------------------------------------------
 # Loading and deriving
 # --------------------------------------------------------------------------
@@ -113,7 +109,7 @@ class RenderError(RuntimeError):
 def raw_keys(path: Path) -> set[str]:
     """The keys actually written in the YAML file, before derivation."""
     raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-    return set(_flatten(raw))
+    return set(flatten(raw))
 
 
 def load_vars(path: Path) -> dict[str, Any]:
@@ -131,23 +127,13 @@ def load_vars(path: Path) -> dict[str, Any]:
     if not isinstance(raw, dict):
         raise RenderError(f"{path} must contain a mapping at the top level")
 
-    flat = _flatten(raw)
+    flat = flatten(raw)
     missing = [p for p in REQUIRED_PATHS if not str(flat.get(p, "")).strip()]
     if missing:
         raise RenderError(f"{path} is missing required value(s): {', '.join(missing)}")
 
     _validate(flat, path)
     return _derive(flat)
-
-
-def _flatten(node: Any, prefix: str = "") -> dict[str, Any]:
-    out: dict[str, Any] = {}
-    if isinstance(node, dict):
-        for key, value in node.items():
-            out.update(_flatten(value, f"{prefix}{key}."))
-    else:
-        out[prefix.rstrip(".")] = node
-    return out
 
 
 def _validate(flat: dict[str, Any], path: Path) -> None:
@@ -225,19 +211,6 @@ def _validate_behaviour(flat: dict[str, Any], path: Path) -> None:
 
     _number(flat, "behavior.min_confidence_to_suppress", path)
 
-    time_value = _number(flat, "advisor.time_value_credits_per_hour", path)
-    if time_value is not None and time_value < 0:
-        raise RenderError(f"{path}: advisor.time_value_credits_per_hour must not be negative")
-
-    max_size = flat.get("advisor.max_size")
-    if max_size is not None:
-        from .advisor.sizing import SIZES, size_index
-
-        if size_index(str(max_size)) is None:
-            raise RenderError(
-                f"{path}: advisor.max_size must be one of {list(SIZES)}, got {max_size!r}"
-            )
-
 
 def _derive(flat: dict[str, Any]) -> dict[str, Any]:
     """Compute the values that are error-prone to write by hand."""
@@ -312,45 +285,15 @@ def _as_bool(value: Any) -> bool:
 # --------------------------------------------------------------------------
 
 
-def render_text(text: str, values: dict[str, Any], source: str = "<string>") -> str:
-    unknown: set[str] = set()
-
-    def replace(match: re.Match[str]) -> str:
-        key = match.group(1)
-        if key not in values:
-            unknown.add(key)
-            return match.group(0)
-        return str(values[key])
-
-    rendered = TOKEN.sub(replace, text)
-    if unknown:
-        raise RenderError(
-            f"{source}: unknown template variable(s) {sorted(unknown)}.\n"
-            f"Available: {', '.join(sorted(values))}"
-        )
-    return rendered
-
-
 def render_tree(
     templates_dir: Path, out_dir: Path, values: dict[str, Any]
 ) -> list[Path]:
-    """Render every *.tmpl under templates_dir into out_dir, preserving layout."""
-    written: list[Path] = []
-    templates = sorted(templates_dir.rglob(f"*{TEMPLATE_SUFFIX}"))
-    if not templates:
-        raise RenderError(f"no {TEMPLATE_SUFFIX} templates found under {templates_dir}")
+    """Render every *.tmpl under templates_dir into out_dir, preserving layout.
 
-    for template in templates:
-        relative = template.relative_to(templates_dir)
-        target = out_dir / relative.with_suffix("")  # strip .tmpl
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(
-            render_text(template.read_text(encoding="utf-8"), values, str(template)),
-            encoding="utf-8",
-        )
-        written.append(target)
-        log.debug("rendered %s -> %s", template, target)
-    return written
+    Everything is rendered in memory first, so an unknown token in the last
+    template leaves no half-written build directory behind.
+    """
+    return write_rendered(render_templates(templates_dir, values), out_dir)
 
 
 def render_env(values: dict[str, Any]) -> str:

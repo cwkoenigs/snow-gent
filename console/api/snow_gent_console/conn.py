@@ -33,8 +33,8 @@ import logging
 import threading
 from typing import Any
 
+from snow_core.db import connect
 from snow_gent.config import Config
-from snow_gent.db import connect
 
 log = logging.getLogger(__name__)
 

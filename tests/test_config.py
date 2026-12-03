@@ -66,18 +66,3 @@ def test_zero_budgets_fall_back_to_the_default(monkeypatch, caplog, key, default
         cfg = Config.from_env()
     assert getattr(cfg, key.removeprefix("SNOW_GENT_").lower()) == default
     assert key in caplog.text
-
-
-def test_a_bad_advisor_setting_cannot_stop_the_alerting_loop(monkeypatch, caplog):
-    """The advisor and the agent share a Config and nothing else. A typo in
-    one must not take the other down."""
-    _env(
-        monkeypatch,
-        SNOW_GENT_ADVISOR_MAX_SIZE="Enormous",
-        SNOW_GENT_ADVISOR_TIME_VALUE="-1",
-    )
-    with caplog.at_level("WARNING"):
-        cfg = Config.from_env()
-    assert cfg.advisor_max_size == "2X-Large"
-    assert cfg.advisor_time_value == 1.0
-    assert "ADVISOR_MAX_SIZE" in caplog.text and "ADVISOR_TIME_VALUE" in caplog.text

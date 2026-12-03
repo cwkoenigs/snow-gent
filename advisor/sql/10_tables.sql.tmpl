@@ -1,8 +1,8 @@
 /* ---------------------------------------------------------------------------
-   08 — The advisor: what each job touches, what normal looks like, and which
-   warehouse size it should run on.
+   10 — The advisor's tables and views: what each job touches, what normal
+   looks like, and which warehouse size it should run on.
 
-   RENDERED FROM deployment.yml.
+   RENDERED FROM advisor/advisor.yml.
 
    Everything here is keyed on a QUERY_TAG that the deploy tooling sets on each
    job's session. The contract is one JSON object:
@@ -10,16 +10,15 @@
        {"project": "churn-model", "job": "train", "run_id": "...", "env": "prod"}
 
    `project`, `job` and `run_id` are required; `env` is optional. Statements
-   without that tag are invisible to the advisor — they are still monitored by
-   the agent, they are just not attributed to a job.
+   without that tag are invisible to the advisor.
 
    NOTHING IN THIS FILE, AND NOTHING THE ADVISOR RUNS, CHANGES A WAREHOUSE. It
    reads SNOWFLAKE.ACCOUNT_USAGE and writes to the tables below.
 --------------------------------------------------------------------------- */
 
-USE ROLE <% agent.role %>;
-USE WAREHOUSE <% agent.warehouse %>;
-USE SCHEMA <% agent.fqn %>;
+USE ROLE <% advisor.role %>;
+USE WAREHOUSE <% advisor.warehouse %>;
+USE SCHEMA <% advisor.fqn %>;
 
 /* One row per run of one job on one warehouse at one size. This is the log the
    model is rebuilt from on every pass, so a recommendation can always be
@@ -43,7 +42,9 @@ CREATE TABLE IF NOT EXISTS ADVISOR_JOB_RUNS (
     INGESTED_AT           TIMESTAMP_NTZ NOT NULL DEFAULT SYSDATE()
 );
 
-/* One row per advisor pass — the advisor's equivalent of AGENT_RUNS. */
+/* One row per advisor pass. The two settings a pass ran with are recorded on
+   it, so anything reading the recommendations knows what trade-off produced
+   them without needing access to the advisor's configuration. */
 CREATE TABLE IF NOT EXISTS ADVISOR_PASSES (
     PASS_ID            STRING        NOT NULL,
     STARTED_AT         TIMESTAMP_NTZ NOT NULL DEFAULT SYSDATE(),
@@ -55,6 +56,8 @@ CREATE TABLE IF NOT EXISTS ADVISOR_PASSES (
     CHANGES            NUMBER,          -- of those, how many say "move"
     EXPERIMENTS        NUMBER,          -- of those, how many suggest a trial
     NOISE_SIGMA        FLOAT,           -- typical prediction error, in log-seconds
+    TIME_VALUE_CREDITS_PER_HOUR FLOAT,  -- what an hour of runtime was counted as
+    MAX_SIZE           STRING,          -- the largest size it was allowed to suggest
     ERROR              STRING,
     CONSTRAINT PK_ADVISOR_PASSES PRIMARY KEY (PASS_ID)
 );
@@ -206,19 +209,29 @@ CREATE TABLE IF NOT EXISTS ADVISOR_FOOTPRINT (
 -- ORDER BY OBJECT_DOMAIN, OBJECT_NAME;
 
 /* Run a pass on a schedule (daily is plenty; ACCOUNT_USAGE lags by up to 45
-   minutes and jobs do not change character hour to hour). */
--- CREATE OR REPLACE TASK <% project.name %>_ADVISE_TASK
---   WAREHOUSE = <% agent.warehouse %>
+   minutes and jobs do not change character hour to hour). The advisor ships in
+   the same image as the agent, under its own command. Fill in the compute pool
+   and the image path — both are in the agent's rendered build/sql/06_service.sql
+   — and the values from advisor/build/advisor.env. */
+-- CREATE OR REPLACE TASK ADVISE_TASK
+--   WAREHOUSE = <% advisor.warehouse %>
 --   SCHEDULE = 'USING CRON 30 6 * * * America/Chicago'
 -- AS
 --   EXECUTE JOB SERVICE
---     IN COMPUTE POOL <% compute.pool %>
---     NAME = <% project.name %>_ADVISE_JOB
+--     IN COMPUTE POOL <compute pool>
+--     NAME = ADVISE_JOB
 --     FROM SPECIFICATION $$
 -- spec:
 --   containers:
 --     - name: advise
---       image: <% service.image_path %>
---       command: ["snow-gent", "advise"]
+--       image: <image path>
+--       command: ["snow-advisor", "run"]
+--       env:
+--         SNOW_ADVISOR_DATABASE: <% advisor.database %>
+--         SNOW_ADVISOR_SCHEMA: <% advisor.schema %>
+--         SNOW_ADVISOR_WAREHOUSE: <% advisor.warehouse %>
+--         SNOW_ADVISOR_ROLE: <% advisor.role %>
+--         SNOW_ADVISOR_TIME_VALUE: "<% sizing.time_value_credits_per_hour %>"
+--         SNOW_ADVISOR_MAX_SIZE: <% sizing.max_size %>
 -- $$;
--- ALTER TASK <% project.name %>_ADVISE_TASK RESUME;
+-- ALTER TASK ADVISE_TASK RESUME;

@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import threading
 import time
 import urllib.error
@@ -51,6 +52,24 @@ WEB_DIST = Path(
 CACHE_TTL_SECONDS = 5.0
 
 VALID_WINDOWS = (1, 6, 24, 72, 168)
+
+# Where the advisor's tables are. The advisor is a separate piece with its own
+# schema and its own config file; this is the one thing the console is told
+# about it. Unset, it is assumed to sit beside the agent's schema under the
+# advisor's default name.
+ADVISOR_FQN_ENV = "SNOW_GENT_CONSOLE_ADVISOR_FQN"
+_FQN = re.compile(r"^[A-Za-z_][A-Za-z0-9_$]*\.[A-Za-z_][A-Za-z0-9_$]*$")
+
+
+def _advisor_fqn(cfg: Config) -> str:
+    fqn = os.environ.get(ADVISOR_FQN_ENV, "").strip() or f"{cfg.database}.ADVISOR"
+    if not _FQN.match(fqn):
+        # It is substituted into SQL as an identifier, so it has to be one.
+        raise ConfigError(
+            f"{ADVISOR_FQN_ENV} must be DATABASE.SCHEMA with plain identifiers, got {fqn!r}"
+        )
+    return fqn
+
 
 # Snowflake's ingress sets this on every request to a public SPCS endpoint,
 # after it has authenticated the caller. It is how a verdict gets attributed to
@@ -260,6 +279,7 @@ def create_app(cfg: Config | None = None, db: ReadOnlyDb | None = None) -> FastA
     UI demonstrated, without a Snowflake account."""
     cfg = cfg or Config.from_env()
     db = db or ReadOnlyDb(cfg)
+    advisor_fqn = _advisor_fqn(cfg)
     verdicts = VerdictWriter(db, cfg)
     cache = _Snapshot(CACHE_TTL_SECONDS)
     agent_status_url = os.environ.get("SNOW_GENT_CONSOLE_AGENT_STATUS_URL", "")
@@ -395,21 +415,26 @@ def create_app(cfg: Config | None = None, db: ReadOnlyDb | None = None) -> FastA
     def advisor() -> JSONResponse:
         """Recommendations and the project list.
 
-        The advisor is optional: its tables only exist once sql/08 has been
-        applied. A missing table is reported as "not set up" rather than as an
-        error, because on a fresh deployment that is simply the truth.
+        The advisor is a separate piece and optional: its tables only exist
+        once `make advisor-sql` has been run. A missing table is reported as
+        "not set up" rather than as an error, because on a fresh deployment
+        that is simply the truth.
         """
         try:
+            last_pass = _lower_one(queries.advisor_last_pass(db, advisor_fqn) or {})
             payload = {
                 "available": True,
-                "last_pass": _lower_one(queries.advisor_last_pass(db, cfg) or {}),
+                "last_pass": last_pass,
                 "recommendations": [
                     _parse_estimates(row)
-                    for row in _lower(queries.advisor_recommendations(db, cfg))
+                    for row in _lower(queries.advisor_recommendations(db, advisor_fqn))
                 ],
-                "projects": _lower(queries.advisor_projects(db, cfg)),
-                "time_value_credits_per_hour": cfg.advisor_time_value,
-                "max_size": cfg.advisor_max_size,
+                "projects": _lower(queries.advisor_projects(db, advisor_fqn)),
+                # Read from the pass, not from configuration: it is what that
+                # pass actually ran with, and the console holds none of the
+                # advisor's settings.
+                "time_value_credits_per_hour": last_pass.get("time_value_credits_per_hour"),
+                "max_size": last_pass.get("max_size"),
             }
         except QueryBusyError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
@@ -423,7 +448,7 @@ def create_app(cfg: Config | None = None, db: ReadOnlyDb | None = None) -> FastA
 
     @app.get("/api/advisor/footprint")
     def footprint(project: str = Query(..., min_length=1, max_length=200)) -> JSONResponse:
-        rows = _guarded(lambda: _lower(queries.advisor_footprint(db, cfg, project)))
+        rows = _guarded(lambda: _lower(queries.advisor_footprint(db, advisor_fqn, project)))
         return JSONResponse(_encode({"project": project, "objects": rows}))
 
     if WEB_DIST.is_dir():

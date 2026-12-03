@@ -6,6 +6,7 @@ import re
 
 import pytest
 from helpers import paths_for
+
 from imon import build
 from imon.dashboard import OBJECT_CATEGORIES
 from imon.preview import coerce_numbers, fetch, render_html

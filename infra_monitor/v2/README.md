@@ -99,13 +99,14 @@ apply:
 ## Framework notes
 
 This is the second project built on the pattern snow-gent started. Neither
-imports the other yet. Below is what is shared, so that extracting it later is
-a comparison, not an invention:
+imports the other. What they have in common as code now lives in
+`src/snow_core`, which both import; what they have in common as a pattern is
+below:
 
 | Pattern | snow-gent | infra_monitor v2 |
 |---|---|---|
-| One config file → rendered SQL | `deployment.yml`, `src/snow_gent/render.py` | `monitor.yml`, `imon/render.py` + `imon/config.py` |
-| `<% %>` tokens, one pass, unknown token = error | `render_text` | `render_text` (identical rules) |
+| One config file → rendered SQL | `deployment.yml`, `src/snow_gent/render.py` | `monitor.yml`, `imon/config.py` |
+| `<% %>` tokens, one pass, unknown token = error | `snow_core.templates` | `snow_core.templates` (the same code) |
 | Dead-config check | hand-kept `DERIVATION_INPUTS` | `Values` records reads; no list to keep in step |
 | Render, then read | the configure skill's grep steps | `imon verify` refuses to write `build/` on any problem |
 | Doctor | `snow-gent doctor` (from outside) | `V_BUILD_STATUS` (inside the account) |
@@ -113,5 +114,6 @@ a comparison, not an invention:
 | Extension recipe skill | `add-collector` | `add-monitor-view` |
 | Fail closed | WATCH, never ALERT | STUB, never a wrong tile |
 
-`imon/render.py` is written to be lifted out unchanged. `imon/config.py` and
-`imon/catalog.py` are the parts specific to this project.
+The template engine began here as `imon/render.py` and was lifted out
+unchanged into `snow_core.templates`. `imon/config.py` and `imon/catalog.py`
+are the parts specific to this project.

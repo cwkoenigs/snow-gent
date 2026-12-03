@@ -9,9 +9,13 @@ and "deploy it for a week to see what the screen looks like" is not a way to
 review a UI.
 
 The advisor rows are not hand-written. They come from running the real sizing
-model over the simulated fleet in `snow_gent.advisor.simulator`, so the
+model over the simulated fleet in `snow_advisor.simulator`, so the
 recommendations, estimates and uncertainties on screen are what the learner
 actually produces.
+
+This module is the one place the console imports the advisor's code, and only
+for that reason. The served app never does: it knows the advisor by its tables
+alone. `tests/test_boundaries.py` allows exactly this exception.
 """
 
 from __future__ import annotations
@@ -23,8 +27,8 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from fastapi import FastAPI
-from snow_gent.advisor.simulator import make_fleet
-from snow_gent.advisor.sizing import SizingModel
+from snow_advisor.simulator import make_fleet
+from snow_advisor.sizing import SizingModel
 from snow_gent.config import Config
 
 from .app import create_app
@@ -257,7 +261,8 @@ def _advisor(rng: random.Random) -> tuple[list[dict], list[dict], dict]:
         "RUNS_USED": len(log), "JOBS_SEEN": len(fleet), "RECOMMENDATIONS": len(recs),
         "CHANGES": sum(r["KIND"] == "CHANGE" for r in recs),
         "EXPERIMENTS": sum(r["EXPLORE_SIZE"] is not None for r in recs),
-        "NOISE_SIGMA": model.noise.sigma, "ERROR": None,
+        "NOISE_SIGMA": model.noise.sigma, "TIME_VALUE_CREDITS_PER_HOUR": 1.0,
+        "MAX_SIZE": "2X-Large", "ERROR": None,
     }
     return recs, projects, last_pass
 

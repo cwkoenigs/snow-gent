@@ -192,8 +192,6 @@ def test_zero_budgets_are_refused_at_render(tmp_path, key):
 @pytest.mark.parametrize(
     "changes, message",
     [
-        ({"advisor__max_size": "Enormous"}, "advisor.max_size"),
-        ({"advisor__time_value_credits_per_hour": -1}, "must not be negative"),
         ({"behavior__min_confidence_to_suppress": "high"}, "must be a number"),
         ({"behavior__min_confidence_to_suppress": float("nan")}, "finite"),
     ],
@@ -222,7 +220,7 @@ def test_whatever_render_accepts_the_agent_starts_on_unchanged(tmp_path, monkeyp
     cfg = Config.from_env()
     assert cfg.lookback_minutes == int(values["behavior.lookback_minutes"])
     assert cfg.max_iterations == int(values["behavior.max_iterations"])
-    assert cfg.advisor_max_size == values["advisor.max_size"]
+    assert cfg.max_groups_per_run == int(values["behavior.max_groups_per_run"])
 
 
 # -- the shipped templates --------------------------------------------------
@@ -258,7 +256,7 @@ def test_skill_template_matches_the_live_deployment_file():
     A key added to deployment.yml but not the template produces a deployment
     that renders fine today and breaks the next time someone runs the skill.
     """
-    from snow_gent.render import _flatten
+    from snow_core.templates import flatten as _flatten
 
     template = (
         REPO

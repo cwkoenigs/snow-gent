@@ -2,9 +2,10 @@
 
 import pytest
 from helpers import default_raw, paths_for
+
 from imon import build
 from imon.config import load
-from imon.render import RenderError
+from snow_core.templates import RenderError
 
 
 def _load(tmp_path, mutate):

@@ -87,13 +87,31 @@ tool, a crafted log line would be an alert-injection vector. Because the decisio
 is returned as data and the harness applies the caps, the worst a hostile log
 line can do is get itself classified wrongly.
 
+## How the repo is divided
+
+```
+src/snow_core/        shared by everything below; knows about none of it
+src/snow_gent/        the agent        deployment.yml         OBSERVABILITY.SNOW_GENT
+advisor/              the advisor      advisor/advisor.yml    OBSERVABILITY.ADVISOR
+infra_monitor/v2/     the monitor      monitor.yml            INFRA_MONITOR.CORE
+console/              the UI           (the agent's)          reads the others' tables
+```
+
+Core imports none of the pieces; each piece imports core and no other piece.
+`tests/test_boundaries.py` parses every import to hold that line. The rest of
+this document is about the agent.
+
+`snow_core` holds three things: `templates` (the `<% %>` engine every renderer
+uses), `env` (typed settings readers and `.env` loading), and `db` (the
+connection, a thin query wrapper, and the read-only SQL guard).
+
 ## Module map
 
 | Module | Responsibility | Model involved? |
 |---|---|---|
 | `render.py` | `deployment.yml` → SQL, service spec, agent env. Validates and derives. | No |
-| `config.py` | Environment → validated `Config`. Fails fast on contradictions. | No |
-| `db.py` | Connection (SPCS OAuth / key-pair / password) + the read-only SQL guard | No |
+| `config.py` | Environment → validated `Config`. Corrects what would quietly disable it. | No |
+| `snow_core/db.py` | Connection (SPCS OAuth / key-pair / password) + the read-only SQL guard | No |
 | `cortex.py` | `CORTEX.COMPLETE`, embeddings, tolerant JSON extraction | — |
 | `fingerprint.py` | Error normalisation and stable signatures | No |
 | `collect.py` | Source queries, grouping, windowing | No |
@@ -105,7 +123,6 @@ line can do is get itself classified wrongly.
 | `notify.py` | Email delivery and alert formatting | No |
 | `reflect.py` | Credit assignment, distillation, retirement | Partly |
 | `server.py` | Health endpoint and the service loop | No |
-| `advisor/` | Separate from the loop above: job footprint, baselines, and warehouse-size recommendations from a from-scratch bandit. Recommend-only. See `advisor.md`. | No LLM |
 
 ## Data model
 
@@ -140,7 +157,7 @@ The connection is re-established each cycle rather than held open. That token
 rotates on disk, and a long-held connection eventually fails in a way that is
 tedious to recover from; reconnecting picks up the fresh token for free.
 
-Locally, `db.py` falls back to key-pair (preferred) or password auth.
+Locally, `snow_core/db.py` falls back to key-pair (preferred) or password auth.
 
 ## Privilege model
 
@@ -151,7 +168,7 @@ Locally, `db.py` falls back to key-pair (preferred) or password auth.
 - **Read/write** on its own schema only.
 
 It has no write access to anything it monitors. Combined with the SQL validator
-in `db.py`, model-authored SQL is constrained twice: by what the statement is
+in `snow_core/db.py`, model-authored SQL is constrained twice: by what the statement is
 allowed to be, and by what the role could do even if the validator were bypassed.
 
 ## Extending it

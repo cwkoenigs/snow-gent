@@ -37,6 +37,10 @@ WORKDIR /app
 # setting means.
 COPY pyproject.toml README.md ./
 COPY src ./src
+# The advisor is a separate piece that ships in this image under its own
+# command (`snow-advisor`). The distribution lists it, so it must be present
+# for the install to succeed.
+COPY advisor/snow_advisor ./advisor/snow_advisor
 RUN pip install --no-cache-dir .
 
 # The console's own dependencies. Installed with --no-deps because its

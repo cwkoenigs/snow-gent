@@ -15,8 +15,9 @@ import uuid
 from dataclasses import dataclass
 from typing import Any
 
+from snow_core.db import Db
+
 from .config import Config
-from .db import Db
 
 log = logging.getLogger(__name__)
 
