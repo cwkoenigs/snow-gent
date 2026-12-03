@@ -6,7 +6,7 @@ code in this repository.
 ## What this is
 
 A log-monitoring agent that runs inside Snowflake (SPCS), triages errors with
-Cortex, alerts via email, and learns from human feedback. A read-only
+Cortex, alerts via email, and learns from human feedback. An
 operations console lives under `console/`. See `README.md` for the overview,
 `docs/architecture.md` for the component map, and `console/README.md` for the
 console.
@@ -131,6 +131,14 @@ and everything in `_normalise_decision` and `ToolRegistry.call` is written to
 survive a model that returns the wrong type. Model output is never trusted to
 have the shape the contract asks for. `test_run_loop.py` and
 `test_agent_contract.py` pin it.
+
+**A bad setting must not stop the monitor.** Values that would quietly make the
+agent do less (a lookback shorter than the poll interval, a zero budget, an
+invalid advisor setting) are refused by `render.py` and *corrected with a
+warning* by `Config.from_env`. Strict at the desk, forgiving in the service: a
+crash-looping monitor is total blindness, which is worse than the blind spot
+the check was guarding against. Do not turn the runtime corrections back into
+errors. `test_render.py` pins that the two agree on the shipped config.
 
 **Model-supplied numbers go through `clamp`.** `min(max(float(x), lo), hi)`
 passes NaN straight through, and NaN compares False against every threshold.

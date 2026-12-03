@@ -121,7 +121,7 @@ advisor:
 
 behavior:
   poll_interval_seconds: 300
-  lookback_minutes: 15          # must cover the poll interval; the agent refuses to start otherwise
+  lookback_minutes: 15          # must cover the poll interval; render refuses a shorter one
   max_iterations: 12            # tool-loop budget per error
   max_groups_per_run: 25        # bounds worst-case cost per cycle
   max_alerts_per_run: 5         # blast-radius cap during a broad outage

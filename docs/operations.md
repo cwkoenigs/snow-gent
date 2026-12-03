@@ -119,7 +119,8 @@ problem. If the reasoning is unsound, the prompt or a skill is the problem.
 | Every episode is `degraded: true` | The model is not returning parseable JSON. Check `AGENT_TRACE` for `ERROR` rows. |
 | Cycle overruns the interval | Too many groups. Lower `behavior.max_groups_per_run` or raise the interval; the log warns when this happens. The next cycle widens its window to cover what the slow one left unread. |
 | Run is `OK` but `ERROR` is set | One or more groups failed and were skipped; the rest of the cycle completed. The text names the fingerprints. |
-| `configuration error` about the lookback | `behavior.lookback_minutes` is shorter than `behavior.poll_interval_seconds`, which would leave unread gaps between cycles. |
+| `render error` about the lookback | `behavior.lookback_minutes` is shorter than `behavior.poll_interval_seconds`, which would leave unread gaps between cycles. Raise one or lower the other. |
+| Log says a setting was replaced at startup | The agent was started with a value `make render` would refuse (a short lookback, a zero budget, a bad advisor setting). It corrected it and carried on, because a monitor that will not start is worse. Fix the value in `deployment.yml` and re-render. |
 | A long-quiet signature reappears after a restart | Expected. After downtime the first cycle reads back to the last successful one, up to six hours. |
 
 ## Routine queries
