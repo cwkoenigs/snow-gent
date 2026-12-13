@@ -1,5 +1,22 @@
 # snow-gent
 
+snow-gent is tooling for operating a Snowflake account: an agent that triages the account's errors with Cortex and emails the on-call, an advisor that recommends a warehouse size for each tagged job, an infrastructure monitor shown as a Snowsight dashboard, and a web console for reviewing the agent's decisions. The four pieces share one repo and a small core (`src/snow_core/`), and each has its own folder, config file and Snowflake schema.
+
+## Uses
+
+- Snowflake — the account every piece is deployed into and observes; each piece keeps its tables and views in its own schema (by default `OBSERVABILITY.SNOW_GENT`, `OBSERVABILITY.ADVISOR` and `INFRA_MONITOR.CORE`).
+- Snowpark Container Services — runs the agent and the console as services on one compute pool, from images pushed to a Snowflake image repository.
+- Snowflake Cortex — `COMPLETE` for the agent's triage and lesson distillation, `EMBED_TEXT_768` for the embeddings in its memory.
+- Snowflake event table — the logs the agent reads (`OBSERVABILITY.TELEMETRY.EVENTS` by default).
+- `INFORMATION_SCHEMA` — the agent's failed-query and failed-task collectors (the `QUERY_HISTORY` and `TASK_HISTORY` table functions), and the monitor's fallback source when it cannot read `ACCOUNT_USAGE`.
+- `SNOWFLAKE.ACCOUNT_USAGE` — the advisor's job runs and project footprint (`QUERY_HISTORY`, `ACCESS_HISTORY`), and the monitor's preferred source for inventory, cost, storage, tasks, users and grants.
+- Snowflake email notification integration — sends the agent's alerts through `SYSTEM$SEND_EMAIL`.
+- Snowflake tasks — the monitor's daily rebuild (`REBUILD_DAILY`), off by default.
+- Snowsight — hosts the monitor's dashboard, uploaded to a workspace as `infra_monitor.dash`.
+- Snowflake CLI (`snow`) — applies each piece's rendered SQL and reads service status and logs.
+- Docker — builds the agent and console images (`linux/amd64`) before they are pushed to the image repository.
+- Snowflake App Runtime — a second way to deploy the console (`snow app deploy`); blocked upstream and not in use.
+
 <!-- miki:pages:start -->
 ## Pages
 
