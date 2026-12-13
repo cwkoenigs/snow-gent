@@ -347,3 +347,5 @@ failure paths. New guardrails need a test that proves they fail closed.
   Do not replace this with a bare `json.loads`.
 - Embeddings are generated in SQL rather than round-tripped through Python —
   sending 768 floats back to the server you just got them from is pure waste.
+
+@AGENTS.md
