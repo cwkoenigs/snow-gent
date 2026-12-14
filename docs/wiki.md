@@ -22,7 +22,9 @@ snow-gent is tooling for operating a Snowflake account: an agent that triages th
 
 Every file in `docs/`, written by `miki index`. Do not edit this list.
 
+- [Status](status.md)
 - [Architecture](architecture.md)
 - [The learning loop](learning-loop.md)
+- [Log](log.md)
 - [Operations](operations.md)
 <!-- miki:pages:end -->
