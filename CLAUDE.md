@@ -349,3 +349,4 @@ failure paths. New guardrails need a test that proves they fail closed.
   sending 768 floats back to the server you just got them from is pure waste.
 
 @AGENTS.md
+@docs/status.md

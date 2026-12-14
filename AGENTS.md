@@ -9,4 +9,13 @@ In the same change as the work, keep these up to date:
 - `docs/log.md`: one line for each change to what the project uses, runs on or decides, newest last: `- YYYY-MM-DD — what changed, and why`.
 - `docs/notes/`: one short file for each fact you learn that the code does not show: units, codes, quirks of the data, what a teammate told you. Another project will need it.
 - `docs/adr/`: Write each decision as `docs/adr/NNN-name.md`, one decision per file: a `# ` title, then `## Status` with proposed, accepted, superseded or rejected on the next line. When it replaces a decision, add a line `Supersedes: ADR-NNN`, or `Supersedes: project/ADR-NNN` for another project's, and set this project's replaced decision to superseded.
+
+`docs/status.md` holds what is open right now, so that the next session, yours or anyone's, picks up where this one stopped. Read it before you start. It is the only place for this: write no handoff note, and keep no status in your own memory.
+
+- One line for each open thing, under `## Waiting on <name>` (one section for each person an answer or an action has to come from, the person you work for first), `## Known wrong` (found and not fixed) or `## Next` (what can be done without an answer). A section with nothing in it is taken out.
+- A line says what is open, the date it came up, and where the detail already is: a pull request, a file, an email by its date. Do not repeat the detail. For someone outside the team, add how they were last reached: email, call or visit, and the date. When you are told of a call or a visit, put it on the line in that turn.
+- Add the line in the turn a thing is left open: before you ask a question in chat, and before you end with something found and not fixed. Take the line out in the change that closes it. Change only the lines that changed, since another session may be writing the file too.
+- Commit it with the work, or alone, the way this repo takes a change to its docs, when no work carries it.
+- When asked what is next or where things stand, bring the file up to date first, then answer from it.
+- Text written to or by someone outside the team, such as a draft reply or an email, stays out of git. Keep it in a folder git ignores and put its path on the line.
 <!-- miki:end -->
