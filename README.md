@@ -239,9 +239,11 @@ for it during setup.
 - [docs/learning-loop.md](docs/learning-loop.md) — how feedback becomes behaviour
 - [docs/operations.md](docs/operations.md) — tuning, reviewing, debugging
 
-Two Claude Code skills ship with the repo:
-`configure-deployment` (gather values → `deployment.yml` → render → verify) and
-`add-collector` (wire up a new log source).
+Four Claude Code skills ship with the repo:
+`configure-deployment` (gather values → `deployment.yml` → render → verify),
+`add-collector` (wire up a new log source),
+`configure-infra-monitor` (fit `infra_monitor/v2/monitor.yml` to an account, apply it, read back what it could see) and
+`add-monitor-view` (add a monitored view to infra_monitor v2).
 
 ## Cost
 
