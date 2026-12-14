@@ -14,15 +14,27 @@ snow-gent is tooling for operating a Snowflake account: an agent that triages th
 - Snowflake tasks — the monitor's daily rebuild (`REBUILD_DAILY`), off by default.
 - Snowsight — hosts the monitor's dashboard, uploaded to a workspace as `infra_monitor.dash`.
 - Snowflake CLI (`snow`) — applies each piece's rendered SQL and reads service status and logs.
+- Python 3.11 or later — the language of the agent, the advisor, the monitor and the console's API (`pyproject.toml`).
+- uv — makes the environment and installs from `uv.lock` (`make install`, `make console-install`).
+- npm (Node.js) — installs the console's web front end, which Vite builds (`console/web/package.json`, `npm ci` in `console/Dockerfile`).
+- Claude Code — the repo ships skills for it in `.claude/skills/` (`add-collector`, `add-monitor-view`, `configure-deployment`, `configure-infra-monitor`), and `CLAUDE.md` is its guide to the code.
 - Docker — builds the agent and console images (`linux/amd64`) before they are pushed to the image repository.
 - Snowflake App Runtime — a second way to deploy the console (`snow app deploy`); blocked upstream and not in use.
+
+## Not used
+
+- git — used, as every repo uses it, and named in the commands `.claude/settings.json` allows. It is a tool, not a platform, a service or a repo this project depends on.
+- pip — named in `console/README.md` as what Snowflake's App Runtime builder runs by itself, and fails on (`pip: not found`). The project installs with uv.
+- Just — the word "just" in comments (`console/Dockerfile`, `console/api/snow_gent_console/app.py`), not the command runner. The repo uses `make`.
 
 <!-- miki:pages:start -->
 ## Pages
 
 Every file in `docs/`, written by `miki index`. Do not edit this list.
 
+- [Status](status.md)
 - [Architecture](architecture.md)
 - [The learning loop](learning-loop.md)
+- [Log](log.md)
 - [Operations](operations.md)
 <!-- miki:pages:end -->
