@@ -37,4 +37,8 @@ Every file in `docs/`, written by `miki index`. Do not edit this list.
 - [The learning loop](learning-loop.md)
 - [Log](log.md)
 - [Operations](operations.md)
+
+### adr
+
+- [NNN. A short name for the decision](adr/000-template.md)
 <!-- miki:pages:end -->
